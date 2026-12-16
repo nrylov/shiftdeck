@@ -24,7 +24,8 @@ struct ShiftCoreTests {
         checks.testMuseCommandIDs()
         try checks.testStoreDirectoryAcrossRename()
         try checks.testSSHHostArguments()
-        print("19 Turnspan checks passed.")
+        try checks.testAnalyticsMeasurements()
+        print("20 Turnspan checks passed.")
         let environment = ProcessInfo.processInfo.environment
         if let echo = environment["TURNSPAN_MUSE_ECHO_WRAPPER"] ?? environment["SHIFTDECK_MUSE_ECHO_WRAPPER"] {
             try await checks.testLiveMuseEcho(binary: echo)
@@ -112,6 +113,63 @@ struct ShiftCoreTests {
         equal(claude.path, "/new")
         check(claude.absoluteString.contains("folder="))
         check((try? Launch.bookmark("file:///tmp/test.command")) == nil)
+    }
+
+    func testAnalyticsMeasurements() throws {
+        let time = "2026-12-15T20:00:00Z"
+        let day = try unwrap(ISO8601DateFormatter().date(from: time))
+        func measure(_ provider: Provider, rows: [[String: Any]]) throws -> WorkVolume {
+            let parser = AnalyticsLogParser(provider: provider, calendar: .current, tailOnly: false)
+            for row in rows {
+                var stamped = row
+                if stamped["recorded_at"] == nil { stamped["timestamp"] = time }
+                parser.accept(try JSONSerialization.data(withJSONObject: stamped))
+            }
+            return try unwrap(parser.finish().values.first)
+        }
+        let usage: [String: Any] = ["input_tokens": 800, "cached_input_tokens": 500, "output_tokens": 15]
+        let token: [String: Any] = ["type": "token_usage_record", "payload": ["response_id": "response", "usage": usage]]
+        let codex = try measure(.codex, rows: [token, token,
+            ["payload": ["type": "token_count", "info": ["total_token_usage": usage]]],
+            ["payload": ["type": "task_complete", "turn_id": "turn"]],
+            ["payload": ["type": "item_completed", "item": ["type": "CommandExecution", "status": "completed",
+                "id": "check", "exit_code": 0, "command": ["/bin/zsh", "-lc", "cd /tmp && swift test"]]]],
+            ["payload": ["type": "item_completed", "item": ["type": "CommandExecution", "status": "completed",
+                "id": "commit", "exit_code": 0, "command": ["/bin/zsh", "-lc", "git commit -m Test"],
+                "aggregated_output": "[main 1234abc] Test"]]],
+            ["payload": ["type": "item_completed", "item": ["type": "FileChange", "status": "completed", "id": "patch",
+                "changes": ["file.swift": ["type": "update", "unified_diff": "--- a/file.swift\n+++ b/file.swift\n@@ -1 +1,2 @@\n-old\n+first\n+second"]]]]]
+        ])
+        equal(codex.tokens, TokenVolume(input: 800, cachedInput: 500, output: 15))
+        equal(codex.lines, LineVolume(added: 2, removed: 1))
+        equal(codex.completedTurns, 1)
+        equal(codex.checksPassed, 1)
+        equal(codex.commits, 1)
+
+        let claudeRow: [String: Any] = ["type": "assistant", "requestId": "request", "message": [
+            "id": "message", "stop_reason": "end_turn", "usage": ["input_tokens": 8, "cache_read_input_tokens": 90,
+                "cache_creation_input_tokens": 20, "output_tokens": 40]]]
+        let claude = try measure(.claude, rows: [claudeRow, claudeRow])
+        equal(claude.tokens, TokenVolume(input: 118, cachedInput: 90, output: 40))
+        equal(claude.completedTurns, 1)
+
+        let google = try measure(.antigravity, rows: [
+            ["type": "USER_INPUT"],
+            ["type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 22, "cache_read_tokens": 50,
+             "output_tokens": 8, "content": "Complete"]
+        ])
+        equal(google.tokens, TokenVolume(input: 72, cachedInput: 50, output: 8))
+        equal(google.completedTurns, 1)
+        equal(google.lines, nil)
+
+        let muse = try measure(.muse, rows: [
+            ["recorded_at": day.timeIntervalSince1970 * 1_000_000, "payload": ["kind": "run", "event": [
+                "kind": "model_completed", "usage": ["input_tokens": 200, "cached_tokens": 100, "output_tokens": 10]]]],
+            ["payload": ["kind": "run", "run_id": "run", "event": ["kind": "terminal", "terminal": "completed"]]]
+        ])
+        equal(muse.tokens?.total, 210)
+        equal(muse.completedTurns, 1)
+        equal(Deck().monthlyPrice(for: "codex"), nil)
     }
 
     func testSSHHostArguments() throws {

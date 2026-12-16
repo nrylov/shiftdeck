@@ -85,7 +85,7 @@ struct CoordinatorView: View {
                 Button("Review & open") { open(task) }
             } else if task.phase == .opened {
                 Button("Mark complete") {
-                    model.save { $0.updateTask(task.id) { $0.phase = .completed } }
+                    model.save { $0.updateTask(task.id) { $0.phase = .completed; $0.completedAt = Date.now } }
                 }
             }
             Menu {

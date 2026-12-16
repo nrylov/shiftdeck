@@ -162,6 +162,7 @@ public struct DevelopmentTask: Codable, Identifiable, Sendable {
     public var prerequisites: [UUID]
     public var phase: TaskPhase = .queued
     public var launchedSession: UUID?
+    public var completedAt: Date?
     public var accountID: String?
 
     public init(title: String, prompt: String, project: WorkspaceProject, role: Role, prerequisites: [UUID] = []) {

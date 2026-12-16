@@ -7,6 +7,7 @@ private let help = """
 Usage
   turnspan [watch] [--demo]    Live terminal dashboard
   turnspan status [--demo]     Print one snapshot
+  turnspan analytics [--days N] [--json]   Compare recorded usage and outcomes
   turnspan refresh [--if-due]  Poll installed subscription CLIs
   turnspan pin TITLE URL       Save a provider session link
   turnspan sessions [--scan]   List recent sessions and saved links
@@ -51,6 +52,27 @@ struct CLI {
         case HostCommand.provider.rawValue: try HostAccess.serveProvider()
         case "status":
             print(render(demo ? .demo() : try store.read(), color: false, demo: demo))
+        case "analytics":
+            let dayOption = arguments.firstIndex(of: "--days")
+            let raw = dayOption.flatMap { arguments.indices.contains($0 + 1) ? Int(arguments[$0 + 1]) : nil }
+            guard dayOption == nil || raw.map({ (1...90).contains($0) }) == true else {
+                throw DeckError("Choose a period from 1 to 90 days.")
+            }
+            let report = try Analytics.report(store: store, days: raw ?? 30)
+            if arguments.contains("--json") {
+                let encoder = JSONEncoder()
+                encoder.dateEncodingStrategy = .iso8601
+                try FileHandle.standardOutput.write(contentsOf: encoder.encode(report) + Data([0x0a]))
+            } else {
+                for row in report.rows {
+                    let tokens = row.work.tokens.map { String($0.total) } ?? "unknown"
+                    let lines = row.work.lines.map { "+\($0.added)/−\($0.removed)" } ?? "unknown"
+                    print("\(clean(row.account.name)) · \(row.work.completedOutcomes) outcomes · \(row.work.checksPassed) passed checks · \(tokens) tokens · \(lines) lines")
+                    if row.filesPending + row.filesDeferred + row.filesTruncated > 0 {
+                        print("  Partial file coverage · \(row.filesDeferred) pending · \(row.filesPending) unavailable · \(row.filesTruncated) tails")
+                    }
+                }
+            }
         case "refresh":
             let deck = try await store.refresh(force: !arguments.contains("--if-due"))
             print(render(deck, color: false, demo: false))

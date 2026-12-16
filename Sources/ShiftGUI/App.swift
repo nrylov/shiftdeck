@@ -189,10 +189,11 @@ final class Dashboard: ObservableObject {
 }
 
 enum Page: String, CaseIterable {
-    case overview = "Overview", sessions = "Sessions", coordinator = "Coordinator", accounts = "Accounts", routing = "Routing"
+    case overview = "Overview", analytics = "Analytics", sessions = "Sessions", coordinator = "Coordinator", accounts = "Accounts", routing = "Routing"
     var icon: String {
         switch self {
         case .overview: "rectangle.grid.2x2"
+        case .analytics: "chart.xyaxis.line"
         case .sessions: "rectangle.stack"
         case .coordinator: "point.3.connected.trianglepath.dotted"
         case .accounts: "person.crop.circle"
@@ -280,6 +281,7 @@ struct DashboardView: View {
                         VStack(alignment: .leading, spacing: 25) {
                             switch page {
                             case .overview: overview
+                            case .analytics: AnalyticsView(model: model)
                             case .sessions: sessions
                             case .coordinator:
                                 CoordinatorView(model: model) { item in

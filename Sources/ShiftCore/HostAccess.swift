@@ -132,6 +132,7 @@ public enum HostOperation: Codable, Sendable {
     case snapshot
     case refresh(force: Bool)
     case scan
+    case analytics(days: Int)
     case commit(revision: String, deck: Deck)
     case models(Account)
     case activity(Handoff)
@@ -221,6 +222,7 @@ public struct HostAccess: Sendable {
         case .snapshot: return try encoder.encode(HostSnapshot(store.read()))
         case .refresh(let force): return try await encoder.encode(HostSnapshot(store.refresh(force: force)))
         case .scan: return try await encoder.encode(HostSnapshot(store.refreshSessions()))
+        case .analytics(let days): return try encoder.encode(Analytics.report(store: store, days: days))
         case .commit(let revision, let replacement):
             do {
                 let deck = try store.update { current in

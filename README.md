@@ -26,6 +26,14 @@ Use the same Turnspan release on both Macs. Install `Turnspan.app` in Applicatio
 
 Prompts, provider commands, and updates to the dashboard run on the selected host. The Studio keeps its provider sign-ins and planner keys. Native provider windows and Terminal open on the host. In-app controls work for the same provider types as local mode. A turn running in a provider process attached to the SSH connection may end if the MacBook disconnects. An independently hosted provider session can be reopened when the connection returns.
 
+## Compare subscriptions with Analytics
+
+Open **Analytics** on either Mac and choose 7, 30, or 90 days. **Plan costs** stores the monthly USD amount you enter for each account. **Work per $100** divides each selected activity count by the current monthly cost prorated across the period. Cost is approximate when a plan changes mid-period.
+
+Use **Log outcome** to credit finished implementation, review, planning, or coordination work. Tasks you mark complete in Coordinator also count. View quota windows, provider-reported token totals and cache reads, or observed additions and removals under **Trends**. Tool activity, successful checks, and detected commits give additional context. A turn or edit may represent very different effort across providers.
+
+Turnspan reads dated local logs, including separate Claude profiles and identifiable desktop sessions. Cloud-only and missing metrics stay unavailable. Large and still-importing logs are marked **Partial**. Individual files above 128 MiB are read from the tail. Analytics stores daily aggregates in the selected host’s data directory and uses the same SSH connection in remote mode. Run `turnspan analytics --days 30` for the terminal summary or add `--json` for the report.
+
 ## Start a development session
 
 Choose **New session** for a coding task in any project. Pick a recent project or add a folder, choose a subscription manually or use the recommended account, and enter a prompt. The account-specific **Model** dropdown includes the provider default, known or discovered models, and **Custom model…** for exact IDs. Model and effort selections apply directly when Turnspan starts the provider CLI. A desktop draft opens in the provider composer, where you can choose model and effort before sending. **Preferred** uses the CLI when you specify either setting so those choices are applied.
