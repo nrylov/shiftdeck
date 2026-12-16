@@ -6,7 +6,7 @@ destination="${1:-$PWD/dist}"
 mkdir -p "$destination"
 destination=$(cd "$destination" && pwd)
 options=(--build-system native -c release)
-sdk="${SHIFTDECK_SDK:-}"
+sdk="${TURNSPAN_SDK:-${SHIFTDECK_SDK:-}}"
 if [[ -z "$sdk" && "$(xcode-select -p)" == "/Library/Developer/CommandLineTools" ]]; then
     # The macOS 27 Command Line Tools SDK omits the SwiftUI State macro plugin.
     if [[ -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk ]]; then
@@ -17,13 +17,13 @@ if [[ -n "$sdk" ]]; then
     options+=(--sdk "$sdk")
 fi
 
-swift build "${options[@]}" --product ShiftdeckGUI
-swift build "${options[@]}" --product shiftdeck
+swift build "${options[@]}" --product TurnspanGUI
+swift build "${options[@]}" --product turnspan
 binaries=$(swift build "${options[@]}" --show-bin-path)
-app="$destination/Shiftdeck.app"
+app="$destination/Turnspan.app"
 mkdir -p "$app/Contents/MacOS"
-install -m 755 "$binaries/ShiftdeckGUI" "$app/Contents/MacOS/Shiftdeck"
-install -m 755 "$binaries/shiftdeck" "$destination/shiftdeck"
+install -m 755 "$binaries/TurnspanGUI" "$app/Contents/MacOS/Turnspan"
+install -m 755 "$binaries/turnspan" "$destination/turnspan"
 resources="$app/Contents/Resources"
 icon_build=$(mktemp -d)
 trap 'rm -r "$icon_build"' EXIT
@@ -46,15 +46,15 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-    <key>CFBundleName</key><string>Shiftdeck</string>
-    <key>CFBundleDisplayName</key><string>Shiftdeck</string>
-    <key>CFBundleExecutable</key><string>Shiftdeck</string>
+    <key>CFBundleName</key><string>Turnspan</string>
+    <key>CFBundleDisplayName</key><string>Turnspan</string>
+    <key>CFBundleExecutable</key><string>Turnspan</string>
     <key>CFBundleIconFile</key><string>AppIcon.icns</string>
     <key>CFBundleIdentifier</key><string>io.github.nrylov.shiftdeck</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.6.1</string>
-    <key>CFBundleVersion</key><string>10</string>
+    <key>CFBundleShortVersionString</key><string>0.7.0</string>
+    <key>CFBundleVersion</key><string>11</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

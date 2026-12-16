@@ -2,11 +2,11 @@
 import PackageDescription
 
 let package = Package(
-    name: "Shiftdeck",
+    name: "Turnspan",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "ShiftdeckGUI", targets: ["ShiftGUI"]),
-        .executable(name: "shiftdeck", targets: ["ShiftCLI"])
+        .executable(name: "TurnspanGUI", targets: ["ShiftGUI"]),
+        .executable(name: "turnspan", targets: ["ShiftCLI"])
     ],
     dependencies: [.package(url: "https://github.com/swiftlang/swift-markdown.git", exact: "0.6.0")],
     targets: [

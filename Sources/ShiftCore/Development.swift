@@ -31,7 +31,7 @@ public struct SessionOptions: Codable, Equatable, Sendable {
             throw DeckError("Enter one valid model ID or alias.")
         }
         if let effort, !Effort.supported(by: provider).contains(effort) {
-            throw DeckError("\(provider.name) doesn’t offer this effort level through Shiftdeck.")
+            throw DeckError("\(provider.name) doesn’t offer this effort level through Turnspan.")
         }
 
         var model = id

@@ -5,16 +5,16 @@ import ShiftCore
 
 private let help = """
 Usage
-  shiftdeck [watch] [--demo]    Live terminal dashboard
-  shiftdeck status [--demo]     Print one snapshot
-  shiftdeck refresh [--if-due]  Poll installed subscription CLIs
-  shiftdeck pin TITLE URL       Save a provider session link
-  shiftdeck sessions [--scan]   List recent sessions and saved links
-  shiftdeck inspect ID [--messages]   Inspect a locally discovered session
-  shiftdeck cutoff ID PERCENT    Update a subscription cutoff
-  shiftdeck usage ID PERCENT [LABEL] [RESET-ISO8601]
-  shiftdeck run --title TITLE --task FILE [options]
-  shiftdeck wrap               Print a wrap-up request for the outgoing agent
+  turnspan [watch] [--demo]    Live terminal dashboard
+  turnspan status [--demo]     Print one snapshot
+  turnspan refresh [--if-due]  Poll installed subscription CLIs
+  turnspan pin TITLE URL       Save a provider session link
+  turnspan sessions [--scan]   List recent sessions and saved links
+  turnspan inspect ID [--messages]   Inspect a locally discovered session
+  turnspan cutoff ID PERCENT    Update a subscription cutoff
+  turnspan usage ID PERCENT [LABEL] [RESET-ISO8601]
+  turnspan run --title TITLE --task FILE [options]
+  turnspan wrap               Print a wrap-up request for the outgoing agent
 
 Run options
   --handoff FILE   Markdown notes from the outgoing session
@@ -27,8 +27,8 @@ Run options
   --model ID       Model ID or alias for the selected provider
   --effort LEVEL   low, medium, high, xhigh, or max
 
-Use 'ssh -t studio shiftdeck watch' for the Studio dashboard and
-'ssh -t studio shiftdeck run …' to work in an agent TUI on the Studio.
+Use 'ssh -t studio turnspan watch' for the Studio dashboard and
+'ssh -t studio turnspan run …' to work in an agent TUI on the Studio.
 """
 
 @main
@@ -55,7 +55,7 @@ struct CLI {
         case "wrap":
             print("Write a concise Markdown handoff with exact paths, verification results and the first pending step.\n\n" + Continuation.template)
         case "pin":
-            guard arguments.count == 3 else { throw DeckError("Usage: shiftdeck pin TITLE URL") }
+            guard arguments.count == 3 else { throw DeckError("Usage: turnspan pin TITLE URL") }
             let provider = try Launch.bookmark(arguments[2])
             try store.update { deck in
                 guard let account = deck.accounts.first(where: { $0.provider == provider }) else { return }
@@ -78,7 +78,7 @@ struct CLI {
                 FileHandle.standardError.write(Data("\(clean(account)): \(clean(error))\n".utf8))
             }
         case "inspect":
-            guard arguments.count >= 2 else { throw DeckError("Usage: shiftdeck inspect ID [--messages]") }
+            guard arguments.count >= 2 else { throw DeckError("Usage: turnspan inspect ID [--messages]") }
             let deck = try store.read()
             let term = arguments[1]
             let local = Sessions.sorted(deck.recentSessions?.values.flatMap { $0 } ?? []).filter {
@@ -92,7 +92,7 @@ struct CLI {
             } else if let item = deck.handoffs.first(where: { $0.sessionID == term || $0.id.uuidString == term }) {
                 handoff = item
             } else {
-                throw DeckError("Choose a unique session ID or exact title from shiftdeck sessions --scan.")
+                throw DeckError("Choose a unique session ID or exact title from turnspan sessions --scan.")
             }
             let reader = try ActivityReader.connect(handoff)
             let activity = try reader.read()
@@ -105,7 +105,7 @@ struct CLI {
             }
         case "cutoff":
             guard arguments.count == 3, let stop = Int(arguments[2]), (1...100).contains(stop) else {
-                throw DeckError("Usage: shiftdeck cutoff ID PERCENT (1–100)")
+                throw DeckError("Usage: turnspan cutoff ID PERCENT (1–100)")
             }
             try store.update { deck in
                 guard let index = deck.accounts.firstIndex(where: { $0.id == arguments[1] }) else {
@@ -116,7 +116,7 @@ struct CLI {
         case "usage":
             guard (3...5).contains(arguments.count), let percent = Double(arguments[2]),
                   (0...100).contains(percent) else {
-                throw DeckError("Usage: shiftdeck usage ID PERCENT [LABEL] [RESET-ISO8601]")
+                throw DeckError("Usage: turnspan usage ID PERCENT [LABEL] [RESET-ISO8601]")
             }
             let label = arguments.count >= 4 ? arguments[3] : "Weekly"
             var reset: Date?
@@ -281,7 +281,7 @@ struct CLI {
             return text + String(repeating: " ", count: max(0, size - text.count))
         }
         let host = clean(Host.current().localizedName ?? "This Mac")
-        var lines = ["  " + styled("SHIFTDECK", "1;38;5;121") + "  /  " + (demo ? "Demo data" : host), ""]
+        var lines = ["  " + styled("TURNSPAN", "1;38;5;121") + "  /  " + (demo ? "Demo data" : host), ""]
         lines.append("  " + styled("SUBSCRIPTION HEADROOM", "1;38;5;121"))
         if width >= 76 {
             lines.append("  " + cell("Account", 22) + cell("Quota window", 19) + cell("Used", 19) + cell("Reset", 10) + "pp/h")

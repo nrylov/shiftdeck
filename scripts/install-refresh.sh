@@ -2,17 +2,17 @@
 set -euo pipefail
 
 if [[ $# != 1 || "$1" != /* || ! -x "$1" ]]; then
-    echo "Usage: $0 /absolute/path/to/shiftdeck" >&2
+    echo "Usage: $0 /absolute/path/to/turnspan" >&2
     exit 1
 fi
 uid=$(id -u)
 label=io.github.nrylov.shiftdeck.refresh
 target="gui/$uid"
-[[ -n "${SHIFTDECK_LAUNCH_DOMAIN:-}" ]] && target="$SHIFTDECK_LAUNCH_DOMAIN"
+target="${TURNSPAN_LAUNCH_DOMAIN:-${SHIFTDECK_LAUNCH_DOMAIN:-$target}}"
 folder="$HOME/Library/LaunchAgents"
 plist="$folder/$label.plist"
 mkdir -p "$folder"
-temp=$(mktemp "$folder/.shiftdeck.XXXXXX")
+temp=$(mktemp "$folder/.turnspan.XXXXXX")
 trap 'rm -f "$temp"' EXIT
 /usr/bin/plutil -create xml1 "$temp"
 /usr/libexec/PlistBuddy -c "Add Label string $label" "$temp"

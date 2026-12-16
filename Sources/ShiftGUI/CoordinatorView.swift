@@ -189,7 +189,7 @@ struct DispatchForm: View {
                     if claimed && !opened {
                         model.save { $0.updateTask(task.id) { $0.phase = .queued; $0.accountID = nil } }
                     }
-                    let reason = opened ? "The provider opened the session, but Shiftdeck couldn’t save it." : error.localizedDescription
+                    let reason = opened ? "The provider opened the session, but Turnspan couldn’t save it." : error.localizedDescription
                     errors.append(task.title + " · " + reason)
                 }
             }
@@ -350,7 +350,7 @@ struct PlannerSettingsForm: View {
     @State private var problem: String?
 
     var body: some View {
-        SheetFrame(title: "Planner settings", subtitle: "Choose the API that drafts task plans for Shiftdeck.") {
+        SheetFrame(title: "Planner settings", subtitle: "Choose the API that drafts task plans for Turnspan.") {
             Picker("API provider", selection: Binding(get: { configuration.provider }, set: chooseProvider)) {
                 ForEach(PlannerProvider.allCases) { Text($0.name).tag($0) }
             }

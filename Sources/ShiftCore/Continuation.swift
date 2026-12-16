@@ -29,7 +29,8 @@ public enum Continuation {
         let path = (path as NSString).expandingTildeInPath
         guard path.hasPrefix("/") else { return nil }
         let folder = URL(fileURLWithPath: path, isDirectory: true)
-        let candidates = [folder.appending(path: ".shiftdeck/handoff.md"), folder.appending(path: "HANDOFF.md")]
+        let candidates = [".turnspan/handoff.md", ".shiftdeck/handoff.md", "HANDOFF.md"]
+            .map { folder.appending(path: $0) }
         return candidates.first { url in
             (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
         }

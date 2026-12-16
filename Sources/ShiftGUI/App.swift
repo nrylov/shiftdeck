@@ -159,11 +159,11 @@ enum Page: String, CaseIterable {
 }
 
 @main
-struct ShiftdeckApp: App {
+struct TurnspanApp: App {
     @StateObject private var model = Dashboard()
 
     var body: some Scene {
-        WindowGroup("Shiftdeck") {
+        WindowGroup("Turnspan") {
             DashboardView(model: model)
                 .frame(minWidth: 850, minHeight: 620)
                 .preferredColorScheme(.dark)
@@ -265,7 +265,7 @@ struct DashboardView: View {
         .sheet(item: $editing) { AccountForm(model: model, account: $0) }
         .sheet(item: $manual) { ReadingForm(model: model, account: $0) }
         .sheet(item: $reference) { SessionReferenceForm(model: model, session: $0) }
-        .alert("Shiftdeck", isPresented: Binding(get: { model.problem != nil }, set: { if !$0 { model.problem = nil } })) {
+        .alert("Turnspan", isPresented: Binding(get: { model.problem != nil }, set: { if !$0 { model.problem = nil } })) {
             Button("OK") { model.problem = nil }
         } message: { Text(model.problem ?? "") }
     }
@@ -286,7 +286,7 @@ struct DashboardView: View {
                 }
                 .frame(width: 39, height: 39)
                 .accessibilityHidden(true)
-                Text("Shiftdeck").font(.system(size: 20, weight: .bold, design: .rounded))
+                Text("Turnspan").font(.system(size: 20, weight: .bold, design: .rounded))
             }.padding(.bottom, 26)
             ForEach(Page.allCases, id: \.self) { item in
                 Button { closeSession(); page = item } label: {
@@ -439,7 +439,7 @@ struct DashboardView: View {
             if session.sessionID.isEmpty {
                 Button("Add link or ID") { reference = session }
             } else {
-                Button("Open in Shiftdeck") { model.openSession(session) }
+                Button("Open in Turnspan") { model.openSession(session) }
             }
             Button("Continue…") { prior = session; queuedTask = nil; compose = true }
             Menu {
@@ -459,7 +459,7 @@ struct DashboardView: View {
                     }
                 } else {
                     Button("Edit link or ID") { reference = session }
-                    Button("Remove from Shiftdeck", role: .destructive) {
+                    Button("Remove from Turnspan", role: .destructive) {
                         model.save { $0.handoffs.removeAll { $0.id == session.id } }
                     }
                 }

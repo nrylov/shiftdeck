@@ -22,8 +22,10 @@ struct ShiftCoreTests {
         checks.testPlannerModelPresets()
         checks.testAgentModelMenus()
         checks.testMuseCommandIDs()
-        print("17 Shiftdeck checks passed.")
-        if let echo = ProcessInfo.processInfo.environment["SHIFTDECK_MUSE_ECHO_WRAPPER"] {
+        try checks.testStoreDirectoryAcrossRename()
+        print("18 Turnspan checks passed.")
+        let environment = ProcessInfo.processInfo.environment
+        if let echo = environment["TURNSPAN_MUSE_ECHO_WRAPPER"] ?? environment["SHIFTDECK_MUSE_ECHO_WRAPPER"] {
             try await checks.testLiveMuseEcho(binary: echo)
             print("Muse streaming and same-session reattach passed.")
         }
@@ -111,6 +113,18 @@ struct ShiftCoreTests {
         check((try? Launch.bookmark("file:///tmp/test.command")) == nil)
     }
 
+    func testStoreDirectoryAcrossRename() throws {
+        let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let current = support.appending(path: "Turnspan", directoryHint: .isDirectory)
+        let legacy = support.appending(path: "Shiftdeck", directoryHint: .isDirectory)
+        equal(Store.defaultDirectory(in: support), current)
+
+        try Store(directory: legacy).update { $0.interval = 75 }
+        equal(Store.defaultDirectory(in: support), legacy)
+        equal(try Store(directory: Store.defaultDirectory(in: support)).read().interval, 75)
+    }
+
     func testSecondaryClaudeLauncher() throws {
         let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
@@ -141,6 +155,13 @@ struct ShiftCoreTests {
         let notes = home.appending(path: "HANDOFF.md")
         try Data("Next step".utf8).write(to: notes)
         equal(Continuation.workspaceHandoff(in: home.path)?.path, notes.path)
+        for name in [".shiftdeck", ".turnspan"] {
+            let folder = home.appending(path: name, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let handoff = folder.appending(path: "handoff.md")
+            try Data("Next step".utf8).write(to: handoff)
+            equal(Continuation.workspaceHandoff(in: home.path)?.path, handoff.path)
+        }
         let agy = Sessions.antigravityRows("00000000-0000-4000-8000-000000000001   81.3 MB  2026-11-20 14:30  idle  Queue work",
                                            account: Deck().accounts[3])
         equal(agy.first?.title, "Queue work")

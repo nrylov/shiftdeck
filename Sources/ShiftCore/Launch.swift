@@ -158,10 +158,10 @@ public enum Launch {
     @MainActor
     private static func terminal(_ account: Account, arguments: [String], path: String) async throws {
         let command = try ([Commands.binary(account)] + arguments).map(quote).joined(separator: " ")
-        let dir = FileManager.default.temporaryDirectory.appending(path: "Shiftdeck-\(UUID())")
+        let dir = FileManager.default.temporaryDirectory.appending(path: "Turnspan-\(UUID())")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
-        let script = dir.appending(path: "Shiftdeck.command")
+        let script = dir.appending(path: "Turnspan.command")
         let dropped = Set(ProcessInfo.processInfo.environment.keys).subtracting(Commands.environment(account).keys)
         var content = "#!/bin/sh\n/bin/rm -f -- \"$0\"\n/bin/rmdir -- \(quote(dir.path))\n"
         let unset = dropped.union(["CLAUDE_CONFIG_DIR", "OPENAI_API_KEY", "CODEX_API_KEY", "ANTHROPIC_API_KEY",

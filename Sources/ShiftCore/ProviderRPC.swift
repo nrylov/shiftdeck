@@ -13,7 +13,7 @@ public final class ProviderRPC {
     private let process = Process()
     private let input = Pipe()
     private let output = Pipe()
-    private let writer = DispatchQueue(label: "io.github.nrylov.shiftdeck.provider-stdin")
+    private let writer = DispatchQueue(label: "io.github.nrylov.turnspan.provider-stdin")
     private var pending: [Int: CheckedContinuation<Object, Error>] = [:]
     private var timeouts: [Int: Task<Void, Never>] = [:]
     private var nextRequest = 0

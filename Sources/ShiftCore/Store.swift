@@ -10,8 +10,20 @@ public struct Store: Sendable {
     public let directory: URL
 
     public init(directory: URL? = nil) {
-        let override = ProcessInfo.processInfo.environment["SHIFTDECK_DATA_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-        self.directory = directory ?? override ?? URL.applicationSupportDirectory.appending(path: "Shiftdeck")
+        let environment = ProcessInfo.processInfo.environment
+        let override = (environment["TURNSPAN_DATA_DIR"] ?? environment["SHIFTDECK_DATA_DIR"])
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+        self.directory = directory ?? override ?? Self.defaultDirectory(in: .applicationSupportDirectory)
+    }
+
+    static func defaultDirectory(in applicationSupport: URL) -> URL {
+        let current = applicationSupport.appending(path: "Turnspan", directoryHint: .isDirectory)
+        let legacy = applicationSupport.appending(path: "Shiftdeck", directoryHint: .isDirectory)
+        // Keep existing installs and their background refresh jobs on the same store.
+        if FileManager.default.fileExists(atPath: legacy.path), !FileManager.default.fileExists(atPath: current.path) {
+            return legacy
+        }
+        return current
     }
 
     private var file: URL { directory.appending(path: "deck.json") }

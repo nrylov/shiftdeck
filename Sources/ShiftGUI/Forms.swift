@@ -70,15 +70,15 @@ struct Compose: View {
 
     private var options: SessionOptions { SessionOptions(model: modelID, effort: effort) }
 
-    private var supportsShiftdeck: Bool {
+    private var supportsTurnspan: Bool {
         account.map { [.muse, .codex, .antigravity].contains($0.provider) } ?? false
     }
 
-    private var inShiftdeck: Bool { (supportsShiftdeck && surface == "in-app") || (account?.provider == .muse && surface == "preferred") }
+    private var inTurnspan: Bool { (supportsTurnspan && surface == "in-app") || (account?.provider == .muse && surface == "preferred") }
 
     private var desktop: Bool {
         guard let account else { return false }
-        return !inShiftdeck && account.provider.desktop && surface != "terminal"
+        return !inTurnspan && account.provider.desktop && surface != "terminal"
             && (surface == "desktop" || (!options.isConfigured
                 && (account.configDirectory.isEmpty || Launch.desktopApplication(for: account) != nil)))
     }
@@ -138,7 +138,7 @@ struct Compose: View {
                 }
                 Picker("Open in", selection: $surface) {
                     Text("Preferred").tag("preferred")
-                    if supportsShiftdeck { Text("Shiftdeck").tag("in-app") }
+                    if supportsTurnspan { Text("Turnspan").tag("in-app") }
                     if account?.provider.desktop == true {
                         Text("Desktop").tag("desktop")
                     }
@@ -158,9 +158,9 @@ struct Compose: View {
                 Spacer()
                 Button(copied ? "Copied" : "Copy prompt") { copy(prompt); copied = true }
                     .disabled(task.isEmpty && notes.isEmpty)
-                Button(working ? "Opening…" : inShiftdeck ? "Open in Shiftdeck" : desktop ? "Open desktop draft" : "Start in Terminal") { launch() }
+                Button(working ? "Opening…" : inTurnspan ? "Open in Turnspan" : desktop ? "Open desktop draft" : "Start in Terminal") { launch() }
                     .buttonStyle(DeckPrimaryButton())
-                    .disabled(account == nil || working || folder.isEmpty || (!inShiftdeck && task.isEmpty && notes.isEmpty))
+                    .disabled(account == nil || working || folder.isEmpty || (!inTurnspan && task.isEmpty && notes.isEmpty))
             }
         }.onAppear {
             if let prior {
@@ -186,7 +186,7 @@ struct Compose: View {
         }
             .onChange(of: author) { _, _ in choice = "" }
             .onChange(of: account?.provider) { previous, next in
-                if (surface == "in-app" && !supportsShiftdeck) || (surface == "desktop" && next?.desktop != true) {
+                if (surface == "in-app" && !supportsTurnspan) || (surface == "desktop" && next?.desktop != true) {
                     surface = "preferred"
                 }
                 if previous != nil && previous != next {
@@ -206,8 +206,8 @@ struct Compose: View {
 
     private func detail(_ account: Account) -> String {
         var notes = [choice.isEmpty ? recommendation?.reason ?? "" : "Manual account selection"]
-        if inShiftdeck {
-            notes.append("Review the draft and send it in Shiftdeck.")
+        if inTurnspan {
+            notes.append("Review the draft and send it in Turnspan.")
         } else if desktop {
             notes.append("Confirm the signed-in account in the provider app.")
             if options.isConfigured { notes.append("Set the requested model and effort in the desktop composer before sending.") }
@@ -253,7 +253,7 @@ struct Compose: View {
                 let firstWords = String(task.split(whereSeparator: \.isWhitespace).prefix(9).joined(separator: " ").prefix(100))
                 let sessionName = name.isEmpty ? (firstWords.isEmpty ? "Untitled session" : firstWords) : name
                 let session: Handoff
-                if inShiftdeck {
+                if inTurnspan {
                     let path = (folder as NSString).expandingTildeInPath
                     var isDirectory: ObjCBool = false
                     guard path.hasPrefix("/"), FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
@@ -291,14 +291,14 @@ struct Compose: View {
                         }
                     }
                 }
-                model.notice = clipboard ? "Prompt copied" : desktop || inShiftdeck ? "Session draft opened" : "Session opened"
+                model.notice = clipboard ? "Prompt copied" : desktop || inTurnspan ? "Session draft opened" : "Session opened"
                 dismiss()
             } catch {
                 if claimed && !opened, let queuedTask {
                     model.save { $0.updateTask(queuedTask.id) { $0.phase = .queued; $0.accountID = nil } }
                 }
-                self.error = opened ? "The provider opened the session, but Shiftdeck couldn’t save its record." : error.localizedDescription
-                if opened && inShiftdeck { dismiss() }
+                self.error = opened ? "The provider opened the session, but Turnspan couldn’t save its record." : error.localizedDescription
+                if opened && inTurnspan { dismiss() }
             }
         }
     }

@@ -11,4 +11,4 @@ jobs:
       - uses: actions/checkout@v4
       - run: swift run --build-system native ShiftCheck
       - run: ./scripts/package.sh
-      - run: ./dist/shiftdeck status --demo
+      - run: ./dist/turnspan status --demo
