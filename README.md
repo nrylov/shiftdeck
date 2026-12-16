@@ -68,7 +68,7 @@ The launch agent checks whether a refresh is due every 15 minutes. It runs in th
 | Provider | Subscription readings | Session handoff |
 | --- | --- | --- |
 | Codex | ChatGPT usage via local app server | Opens a new draft in the desktop app or starts the terminal client. Reopens saved local and Remote Control thread links. |
-| Claude Code | Subscription `/usage` via recent Claude Code, independently per CLI profile | Opens Claude Desktop with a prompt to paste, or starts the CLI in the selected profile. Desktop uses its own signed-in account. |
+| Claude Code | Subscription `/usage` via recent Claude Code, independently per CLI profile | Prefills a draft in Claude Desktop, or starts the CLI in the selected profile. Separate desktop launchers open their own profile with the prompt on the clipboard. |
 | Antigravity | `agy usage --json` with CLI v1.5.22+ | Prefills the prompt in Antigravity. Choose the workspace in the app. The CLI is available for SSH. |
 | Muse Code | `muse usage --json` when the server returns an allowance | Interactive terminal |
 | Grok Build | `grok usage --json` when the local client has plan data | Interactive terminal. Enable the account when you use it. |
@@ -84,6 +84,6 @@ CLAUDE_CONFIG_DIR="$HOME/.config/shiftdeck/claude-secondary" claude auth login
 Shiftdeck delegates launch and inference to vendor clients. Check the client’s active account, plan and overage settings before running a task. It stores usage history, preferences, and the session links you save in `~/Library/Application Support/Shiftdeck`. Provider credentials and handoff documents stay with their respective clients and files. Each Mac has its own store.
 
 - [Codex app server](https://learn.chatgpt.com/docs/app-server) and [desktop deep links](https://learn.chatgpt.com/docs/reference/commands#deep-links)
-- [Claude Code command-line reference](https://code.claude.com/docs/en/cli-reference) and [configuration profiles](https://code.claude.com/docs/en/settings)
+- [Claude Code command-line reference](https://code.claude.com/docs/en/cli-reference), [configuration profiles](https://code.claude.com/docs/en/settings), and [desktop deep links](https://support.claude.com/en/articles/14729294-open-claude-desktop-with-a-link)
 - [Antigravity quota command](https://antigravity.google/docs/cli/commands/usage/) and [desktop features](https://antigravity.google/docs/features/?app=antigravity)
 - [Muse Code documentation](https://dev.meta.ai/docs/muse-code) and [Grok Build](https://x.ai/build)

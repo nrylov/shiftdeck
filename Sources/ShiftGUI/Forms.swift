@@ -183,7 +183,7 @@ struct Compose: View {
     }
 
     private func usesClipboard(_ account: Account) -> Bool {
-        desktop && (account.provider == .claude || prompt.utf8.count > 7_000)
+        desktop && (Launch.desktopApplication(for: account) != nil || prompt.utf8.count > 7_000)
     }
 
     private func copy(_ text: String) {

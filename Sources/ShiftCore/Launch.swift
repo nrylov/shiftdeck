@@ -14,18 +14,12 @@ public enum Launch {
 
         let actualDesktop = desktop && account.provider.desktop
         let task = "Role: \(role.rawValue)\n\n\(prompt)"
-        if actualDesktop, account.provider == .codex || account.provider == .antigravity {
-            try open(draftURL(provider: account.provider, task: pasteManually ? " " : task, path: path))
-        } else if actualDesktop, let app = desktopApplication(for: account) {
+        if actualDesktop, let app = desktopApplication(for: account) {
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.createsNewApplicationInstance = true
             _ = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
         } else if actualDesktop {
-            let binary = try Commands.binary(account)
-            try await Task.detached {
-                _ = try Commands.run(binary, ["--desktop"], account: account,
-                                     directory: URL(fileURLWithPath: path))
-            }.value
+            try open(draftURL(provider: account.provider, task: pasteManually ? " " : task, path: path))
         } else {
             try terminal(account, arguments: ["--", task], path: path)
         }
@@ -45,9 +39,15 @@ public enum Launch {
     static func draftURL(provider: Provider, task: String, path: String) -> URL? {
         var link = URLComponents()
         link.scheme = provider.rawValue
-        link.host = provider == .codex ? "new" : "open"
-        link.queryItems = [URLQueryItem(name: "prompt", value: task)]
-        if provider == .codex { link.queryItems?.append(URLQueryItem(name: "path", value: path)) }
+        if provider == .claude {
+            link.host = "code"
+            link.path = "/new"
+            link.queryItems = [URLQueryItem(name: "q", value: task), URLQueryItem(name: "folder", value: path)]
+        } else {
+            link.host = provider == .codex ? "new" : "open"
+            link.queryItems = [URLQueryItem(name: "prompt", value: task)]
+            if provider == .codex { link.queryItems?.append(URLQueryItem(name: "path", value: path)) }
+        }
         // Desktop handlers commonly decode queries as HTML form data.
         link.percentEncodedQuery = link.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         return link.url

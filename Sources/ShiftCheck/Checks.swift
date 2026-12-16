@@ -92,6 +92,10 @@ struct ShiftCoreTests {
         let draft = try unwrap(Launch.draftURL(provider: .codex, task: "Update C++ & Swift", path: "/tmp/a+b"))
         check(draft.absoluteString.contains("C%2B%2B"))
         check(draft.absoluteString.contains("a%2Bb"))
+        let claude = try unwrap(Launch.draftURL(provider: .claude, task: "Continue work", path: "/tmp/repo"))
+        equal(claude.host, "code")
+        equal(claude.path, "/new")
+        check(claude.absoluteString.contains("folder="))
         check((try? Launch.bookmark("file:///tmp/test.command")) == nil)
     }
 
