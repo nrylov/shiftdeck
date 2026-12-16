@@ -1,0 +1,131 @@
+import AppKit
+import Foundation
+
+public enum Launch {
+    @MainActor
+    public static func start(account: Account, role: Role, title: String, prompt: String,
+                             directory: String, desktop: Bool, pasteManually: Bool = false) async throws -> Handoff {
+        let path = (directory as NSString).expandingTildeInPath
+        var isDirectory: ObjCBool = false
+        guard path.hasPrefix("/"), FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
+              isDirectory.boolValue else { throw DeckError("Choose an existing workspace folder.") }
+        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !prompt.contains("\u{0}") else { throw DeckError("Write a valid task prompt.") }
+
+        let actualDesktop = desktop && account.provider.desktop
+        let task = "Role: \(role.rawValue)\n\n\(prompt)"
+        if actualDesktop, account.provider == .codex || account.provider == .antigravity {
+            var link = URLComponents()
+            link.scheme = account.provider.rawValue
+            link.host = account.provider == .codex ? "new" : "open"
+            link.queryItems = [URLQueryItem(name: "prompt", value: pasteManually ? " " : task)]
+            if account.provider == .codex { link.queryItems?.append(URLQueryItem(name: "path", value: path)) }
+            try open(link.url)
+        } else if actualDesktop {
+            let binary = try Commands.binary(account)
+            try await Task.detached {
+                _ = try Commands.run(binary, ["--desktop"], account: account,
+                                     directory: URL(fileURLWithPath: path))
+            }.value
+        } else {
+            try terminal(account, arguments: ["--", task], path: path)
+        }
+        return Handoff(account: account, role: role, title: title, directory: path, desktop: actualDesktop)
+    }
+
+    public static func bookmark(_ reference: String) throws -> Provider {
+        guard let url = URLComponents(string: reference), url.user == nil, url.password == nil else {
+            throw DeckError("Enter a provider session link.")
+        }
+        if url.scheme == "codex", url.host == "threads", UUID(uuidString: String(url.path.dropFirst())) != nil {
+            return .codex
+        }
+        if url.scheme == "https", url.host == "antigravity.google.com", !url.path.isEmpty {
+            return .antigravity
+        }
+        if url.scheme == "https", url.host == "claude.ai", url.path.hasPrefix("/code/"), url.path.count > 6 {
+            return .claude
+        }
+        throw DeckError("Use a Codex thread, Antigravity web session, or Claude Code web session link.")
+    }
+
+    @MainActor
+    public static func reopen(_ handoff: Handoff) async throws {
+        let reference = handoff.sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let account = handoff.account
+        if reference.contains("://") {
+            _ = try bookmark(reference)
+            try open(URL(string: reference))
+            return
+        }
+        guard !reference.isEmpty, !reference.hasPrefix("-"), !reference.contains("\u{0}") else {
+            throw DeckError("Add a saved provider session ID or link.")
+        }
+        switch (account.provider, handoff.desktop) {
+        case (.codex, true):
+            guard UUID(uuidString: reference) != nil else { throw DeckError("Enter a Codex thread UUID.") }
+            try open(URL(string: "codex://threads/\(reference)"))
+        case (.claude, true):
+            let binary = try Commands.binary(account)
+            let directory = URL(fileURLWithPath: handoff.directory)
+            try await Task.detached {
+                _ = try Commands.run(binary, ["--desktop", "--resume", reference], account: account, directory: directory)
+            }.value
+        case (.antigravity, _):
+            throw DeckError("Paste the Antigravity web session link.")
+        case (.claude, false), (.grok, _):
+            try terminal(account, arguments: ["--resume", reference], path: handoff.directory)
+        case (.codex, false), (.muse, _):
+            try terminal(account, arguments: ["resume", reference], path: handoff.directory)
+        }
+    }
+
+    @MainActor
+    public static func signIn(_ account: Account) throws {
+        let arguments = account.provider == .claude ? ["auth", "login"] : (account.provider == .antigravity ? [] : ["login"])
+        try terminal(account, arguments: arguments, path: FileManager.default.homeDirectoryForCurrentUser.path)
+    }
+
+    private static func quote(_ text: String) -> String {
+        "'" + text.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
+    }
+
+    @MainActor
+    private static func terminal(_ account: Account, arguments: [String], path: String) throws {
+        let command = try ([Commands.binary(account)] + arguments).map(quote).joined(separator: " ")
+        let dir = FileManager.default.temporaryDirectory.appending(path: "Shiftdeck-\(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        let script = dir.appending(path: "Shiftdeck.command")
+        let dropped = Set(ProcessInfo.processInfo.environment.keys).subtracting(Commands.environment(account).keys)
+        var content = "#!/bin/sh\n/bin/rm -f -- \"$0\"\n/bin/rmdir -- \(quote(dir.path))\n"
+        let unset = dropped.union(["CLAUDE_CONFIG_DIR", "OPENAI_API_KEY", "CODEX_API_KEY", "ANTHROPIC_API_KEY",
+                                   "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "GOOGLE_API_KEY",
+                                   "GEMINI_API_KEY", "META_API_KEY", "XAI_API_KEY", "GROK_API_KEY",
+                                   "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"])
+        content += "unset \(unset.sorted().joined(separator: " "))\n"
+        if let profile = Commands.profile(account) {
+            content += "export CLAUDE_CONFIG_DIR=\(quote(profile))\n"
+        }
+        content += "cd -- \(quote(path)) || exit 1\nexec \(command)\n"
+        do {
+            try Data(content.utf8).write(to: script)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+            guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else {
+                throw DeckError("Terminal is unavailable.")
+            }
+            NSWorkspace.shared.open([script], withApplicationAt: terminal, configuration: .init()) { _, error in
+                if error != nil { try? FileManager.default.removeItem(at: dir) }
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: dir)
+            throw error
+        }
+    }
+
+    @MainActor
+    private static func open(_ url: URL?) throws {
+        guard let url, NSWorkspace.shared.urlForApplication(toOpen: url) != nil,
+              NSWorkspace.shared.open(url) else { throw DeckError("No application could open this provider link.") }
+    }
+}

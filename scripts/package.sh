@@ -1,0 +1,45 @@
+#!/bin/bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+destination="${1:-$PWD/dist}"
+mkdir -p "$destination"
+destination=$(cd "$destination" && pwd)
+options=(--build-system native -c release)
+sdk="${SHIFTDECK_SDK:-}"
+if [[ -z "$sdk" && "$(xcode-select -p)" == "/Library/Developer/CommandLineTools" ]]; then
+    # The macOS 27 Command Line Tools SDK omits the SwiftUI State macro plugin.
+    if [[ -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk ]]; then
+        sdk=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk
+    fi
+fi
+if [[ -n "$sdk" ]]; then
+    options+=(--sdk "$sdk")
+fi
+
+swift build "${options[@]}" --product ShiftdeckGUI
+swift build "${options[@]}" --product shiftdeck
+binaries=$(swift build "${options[@]}" --show-bin-path)
+app="$destination/Shiftdeck.app"
+mkdir -p "$app/Contents/MacOS"
+install -m 755 "$binaries/ShiftdeckGUI" "$app/Contents/MacOS/Shiftdeck"
+install -m 755 "$binaries/shiftdeck" "$destination/shiftdeck"
+
+cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleName</key><string>Shiftdeck</string>
+    <key>CFBundleDisplayName</key><string>Shiftdeck</string>
+    <key>CFBundleExecutable</key><string>Shiftdeck</string>
+    <key>CFBundleIdentifier</key><string>io.github.nrylov.shiftdeck</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+codesign --force --sign - "$app"
+echo "App and CLI built in $destination"

@@ -1,0 +1,14 @@
+name: macOS
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift run --build-system native ShiftCheck
+      - run: ./scripts/package.sh
+      - run: ./dist/shiftdeck status --demo

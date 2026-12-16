@@ -1,0 +1,74 @@
+import Darwin
+import Foundation
+
+public struct DeckError: LocalizedError, Sendable {
+    public let errorDescription: String?
+    public init(_ message: String) { errorDescription = message }
+}
+
+public struct Store: Sendable {
+    public let directory: URL
+
+    public init(directory: URL? = nil) {
+        let override = ProcessInfo.processInfo.environment["SHIFTDECK_DATA_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        self.directory = directory ?? override ?? URL.applicationSupportDirectory.appending(path: "Shiftdeck")
+    }
+
+    private var file: URL { directory.appending(path: "deck.json") }
+
+    public func read() throws -> Deck {
+        guard FileManager.default.fileExists(atPath: file.path) else { return Deck() }
+        return try JSONDecoder().decode(Deck.self, from: Data(contentsOf: file))
+    }
+
+    @discardableResult
+    public func update(_ change: (inout Deck) throws -> Void) throws -> Deck {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let descriptor = open(directory.appending(path: ".lock").path, O_CREAT | O_RDWR, 0o600)
+        guard descriptor >= 0 else { throw DeckError("Could not open the deck lock.") }
+        defer { close(descriptor) }
+        guard flock(descriptor, LOCK_EX) == 0 else { throw DeckError("Could not lock the deck.") }
+        defer { flock(descriptor, LOCK_UN) }
+        var deck = try read()
+        try change(&deck)
+        try JSONEncoder().encode(deck).write(to: file, options: .atomic)
+        return deck
+    }
+
+    public func refresh(force: Bool = false) async throws -> Deck {
+        let initial = try read()
+        if !force, let last = initial.lastRefresh, Date.now.timeIntervalSince(last) < Double(initial.interval * 60) {
+            return initial
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let lock = open(directory.appending(path: ".refresh").path, O_CREAT | O_RDWR, 0o600)
+        guard lock >= 0 else { throw DeckError("Could not open the refresh lock.") }
+        defer { close(lock) }
+        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { return try read() }
+        let deck = try read()
+        if !force, let last = deck.lastRefresh, Date.now.timeIntervalSince(last) < Double(deck.interval * 60) {
+            return deck
+        }
+        let started = Date.now
+        let outcomes = await withTaskGroup(of: (Account, Result<Reading, Error>).self) { group in
+            for account in deck.accounts where account.enabled {
+                group.addTask { (account, Result { try Usage.read(account) }) }
+            }
+            var values: [(Account, Result<Reading, Error>)] = []
+            for await value in group { values.append(value) }
+            return values
+        }
+        return try update { current in
+            current.lastRefresh = Date.now
+            for (account, result) in outcomes where current.accounts.contains(account) {
+                if let latest = current.latest(account.id), latest.date > started { continue }
+                switch result {
+                case .success(let reading): current.record(reading, for: account.id)
+                case .failure(let error): current.errors[account.id] = error.localizedDescription
+                }
+            }
+        }
+    }
+}

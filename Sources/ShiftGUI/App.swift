@@ -1,0 +1,442 @@
+import AppKit
+import ShiftCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+let ink = Color(red: 0.057, green: 0.071, blue: 0.093)
+let rail = Color(red: 0.079, green: 0.094, blue: 0.122)
+let panel = Color(red: 0.097, green: 0.114, blue: 0.145)
+let rule = Color.white.opacity(0.10)
+let muted = Color(red: 0.62, green: 0.67, blue: 0.74)
+let mint = Color(red: 0.51, green: 0.92, blue: 0.75)
+
+extension Provider {
+    var tint: Color {
+        switch self {
+        case .codex: Color(red: 0.62, green: 0.65, blue: 1)
+        case .claude: Color(red: 1, green: 0.66, blue: 0.50)
+        case .antigravity: Color(red: 0.45, green: 0.72, blue: 1)
+        case .muse: Color(red: 0.96, green: 0.54, blue: 0.75)
+        case .grok: Color(red: 0.78, green: 0.81, blue: 0.86)
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .codex: "chevron.left.forwardslash.chevron.right"
+        case .claude: "sun.max"
+        case .antigravity: "triangle"
+        case .muse: "infinity"
+        case .grok: "bolt"
+        }
+    }
+}
+
+@MainActor
+final class Dashboard: ObservableObject {
+    let store = Store()
+    let demo = CommandLine.arguments.contains("--demo")
+    @Published var deck = Deck()
+    @Published var refreshing = false
+    @Published var problem: String?
+    @Published var notice: String?
+
+    init() {
+        do { deck = demo ? .demo() : try store.read() }
+        catch { problem = error.localizedDescription }
+    }
+
+    func save(_ change: (inout Deck) throws -> Void) {
+        do {
+            if demo { try change(&deck) } else { deck = try store.update(change) }
+        } catch { problem = error.localizedDescription }
+    }
+
+    func refresh(force: Bool = true) async {
+        guard !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
+        do { deck = demo ? .demo() : try await store.refresh(force: force) }
+        catch { problem = error.localizedDescription }
+    }
+
+    func reopen(_ session: Handoff) {
+        Task {
+            do { try await Launch.reopen(session) }
+            catch { problem = error.localizedDescription }
+        }
+    }
+}
+
+enum Page: String, CaseIterable {
+    case overview = "Overview", sessions = "Sessions", accounts = "Accounts", routing = "Routing"
+    var icon: String {
+        switch self {
+        case .overview: "rectangle.grid.2x2"
+        case .sessions: "rectangle.stack"
+        case .accounts: "person.crop.circle"
+        case .routing: "arrow.triangle.branch"
+        }
+    }
+}
+
+@main
+struct ShiftdeckApp: App {
+    @StateObject private var model = Dashboard()
+
+    var body: some Scene {
+        WindowGroup("Shiftdeck") {
+            DashboardView(model: model)
+                .frame(minWidth: 850, minHeight: 620)
+                .preferredColorScheme(.dark)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1210, height: 810)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Refresh Usage") { Task { await model.refresh() } }.keyboardShortcut("r")
+            }
+        }
+    }
+}
+
+struct DashboardView: View {
+    @ObservedObject var model: Dashboard
+    @State private var page: Page = .overview
+    @State private var compose = false
+    @State private var prior: Handoff?
+    @State private var bookmark = false
+    @State private var editing: Account?
+    @State private var manual: Account?
+    @State private var reference: Handoff?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+            Rectangle().fill(rule).frame(width: 1)
+            VStack(spacing: 0) {
+                toolbar
+                Divider().overlay(rule)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 25) {
+                        switch page {
+                        case .overview: overview
+                        case .sessions: sessions
+                        case .accounts: accounts
+                        case .routing: routing
+                        }
+                    }
+                    .frame(maxWidth: 1250, alignment: .leading)
+                    .padding(28)
+                    .frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .background(ink)
+        .task {
+            while !Task.isCancelled {
+                await model.refresh(force: false)
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+        .sheet(isPresented: $compose) { Compose(model: model, prior: prior) }
+        .sheet(isPresented: $bookmark) { BookmarkForm(model: model) }
+        .sheet(item: $editing) { AccountForm(model: model, account: $0) }
+        .sheet(item: $manual) { ReadingForm(model: model, account: $0) }
+        .sheet(item: $reference) { SessionReferenceForm(model: model, session: $0) }
+        .alert("Shiftdeck", isPresented: Binding(get: { model.problem != nil }, set: { if !$0 { model.problem = nil } })) {
+            Button("OK") { model.problem = nil }
+        } message: { Text(model.problem ?? "") }
+    }
+
+    var sidebar: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(ink)
+                    .frame(width: 36, height: 36)
+                    .background(mint, in: RoundedRectangle(cornerRadius: 10))
+                Text("Shiftdeck").font(.system(size: 20, weight: .bold, design: .rounded))
+            }.padding(.bottom, 26)
+            ForEach(Page.allCases, id: \.self) { item in
+                Button { page = item } label: {
+                    Label(item.rawValue, systemImage: item.icon)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(page == item ? mint : muted)
+                        .padding(.horizontal, 12).frame(maxWidth: .infinity, alignment: .leading).frame(height: 37)
+                        .background(page == item ? mint.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+            Spacer()
+            Divider().overlay(rule)
+            HStack(alignment: .center, spacing: 8) {
+                Circle().fill(mint).frame(width: 6, height: 6)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(model.demo ? "Demo data" : Host.current().localizedName ?? "This Mac")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Refresh every \(model.deck.interval)m").font(.system(size: 10)).foregroundStyle(muted)
+                }
+            }.padding(.vertical, 5)
+        }
+        .padding(.horizontal, 16).padding(.top, 48).padding(.bottom, 18)
+        .frame(width: 180)
+        .background(rail)
+    }
+
+    var toolbar: some View {
+        HStack(spacing: 12) {
+            Text(page.rawValue).font(.system(size: 13, weight: .semibold)).foregroundStyle(muted)
+            Spacer()
+            if let notice = model.notice {
+                Text(notice).font(.caption).foregroundStyle(mint)
+            } else if let last = model.deck.lastRefresh {
+                Text("Checked \(last, style: .relative) ago").font(.caption).foregroundStyle(muted)
+            }
+            Button {
+                Task { await model.refresh() }
+            } label: {
+                Label(model.refreshing ? "Checking…" : "Refresh", systemImage: "arrow.clockwise")
+            }.disabled(model.refreshing).controlSize(.large)
+            Button { prior = nil; compose = true } label: {
+                Label("New handoff", systemImage: "arrow.turn.up.right")
+            }.buttonStyle(DeckPrimaryButton())
+        }.padding(.horizontal, 28).padding(.top, 22).padding(.bottom, 12)
+    }
+
+    var overview: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            heading("Subscription headroom", "Track reset windows and see where the next task should run.")
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 155), spacing: 14), count: 3), spacing: 14) {
+                ForEach(model.deck.accounts) { account in
+                    AccountCard(account: account, deck: model.deck) { manual = account }
+                }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Next assignments").font(.system(size: 19, weight: .semibold))
+                VStack(spacing: 0) {
+                    ForEach(Role.allCases) { role in
+                        let route = model.deck.assignment(role)
+                        HStack(spacing: 12) {
+                            Text(role.rawValue).fontWeight(.medium).frame(width: 165, alignment: .leading)
+                            if let route {
+                                ProviderGlyph(provider: route.account.provider, size: 25)
+                                Text(route.account.name).frame(minWidth: 105, alignment: .leading)
+                                Spacer()
+                                Text(route.reason).foregroundStyle(muted)
+                            } else {
+                                Text("Waiting for a usable reading").foregroundStyle(muted)
+                                Spacer()
+                            }
+                        }.font(.system(size: 12))
+                        .padding(.horizontal, 15).frame(minHeight: 42)
+                        if role != Role.allCases.last { Divider().overlay(rule) }
+                    }
+                }.background(panel, in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(rule))
+            }
+        }
+    }
+
+    var sessions: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                heading("Sessions", "Reopen saved sessions or pass their work to the next account.")
+                Spacer()
+                Button { bookmark = true } label: { Label("Bookmark link", systemImage: "bookmark") }
+            }
+            if model.deck.handoffs.isEmpty {
+                Label("No session handoffs or bookmarks yet.", systemImage: "rectangle.stack")
+                    .foregroundStyle(muted).padding(28).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(panel, in: RoundedRectangle(cornerRadius: 12))
+            }
+            ForEach(model.deck.handoffs.reversed()) { session in
+                HStack(spacing: 12) {
+                    ProviderGlyph(provider: session.account.provider)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(session.title).fontWeight(.semibold)
+                        Text([session.account.name, session.role.rawValue, session.directory].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(muted).lineLimit(1).truncationMode(.middle)
+                    }
+                    Spacer()
+                    Button(session.sessionID.isEmpty ? "Add link or ID" : "Open") {
+                        if session.sessionID.isEmpty { reference = session } else { model.reopen(session) }
+                    }
+                    Button("Continue…") { prior = session; compose = true }
+                    Menu {
+                        Button("Edit link or ID") { reference = session }
+                        Button("Remove from Shiftdeck", role: .destructive) {
+                            model.save { $0.handoffs.removeAll { $0.id == session.id } }
+                        }
+                    } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
+                }.padding(14).background(panel, in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+    }
+
+    var accounts: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            heading("Accounts", "Manage subscription profiles, cutoffs and sign-in.")
+            ForEach(model.deck.accounts) { account in
+                HStack(spacing: 12) {
+                    ProviderGlyph(provider: account.provider)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(account.name).fontWeight(.semibold)
+                        Text(account.plan.isEmpty ? account.provider.name : account.plan).font(.caption).foregroundStyle(muted)
+                    }
+                    Spacer()
+                    Text("Stop at \(account.ceiling)%").monospacedDigit().foregroundStyle(muted)
+                    Button("Enter usage") { manual = account }
+                    Button("Edit") { editing = account }
+                    Toggle("Enable \(account.name)", isOn: Binding(get: { account.enabled }, set: { enabled in
+                        model.save { deck in
+                            if let i = deck.accounts.firstIndex(where: { $0.id == account.id }) { deck.accounts[i].enabled = enabled }
+                        }
+                    })).labelsHidden().toggleStyle(.switch).tint(mint)
+                }.padding(14).background(panel, in: RoundedRectangle(cornerRadius: 12))
+            }
+            Stepper("Refresh interval · \(model.deck.interval) minutes", value: Binding(get: { model.deck.interval }, set: { value in
+                model.save { $0.interval = value }
+            }), in: 15...720, step: 15).frame(maxWidth: 365)
+        }
+    }
+
+    var routing: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            heading("Role preferences", "Adjust the order for each role. Headroom and burn rate can move a lower-ranked account up.")
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 265), spacing: 14)], spacing: 14) {
+                ForEach(Role.allCases) { role in
+                    VStack(alignment: .leading, spacing: 9) {
+                        Text(role.rawValue).font(.headline).padding(.bottom, 5)
+                        let order = model.deck.order(for: role)
+                        ForEach(Array(order.enumerated()), id: \.element) { index, id in
+                            if let account = model.deck.accounts.first(where: { $0.id == id }) {
+                                HStack {
+                                    ProviderGlyph(provider: account.provider, size: 23)
+                                    Text(account.name).foregroundStyle(account.enabled ? Color.primary : muted)
+                                    Spacer()
+                                    Button { move(id, role: role, by: -1) } label: { Image(systemName: "chevron.up") }
+                                        .disabled(index == 0).accessibilityLabel("Raise \(account.name)")
+                                    Button { move(id, role: role, by: 1) } label: { Image(systemName: "chevron.down") }
+                                        .disabled(index == order.count - 1).accessibilityLabel("Lower \(account.name)")
+                                }.font(.system(size: 12))
+                            }
+                        }
+                    }.padding(16).background(panel, in: RoundedRectangle(cornerRadius: 12))
+                }
+            }
+        }
+    }
+
+    func move(_ id: String, role: Role, by delta: Int) {
+        model.save { deck in
+            var order = deck.order(for: role)
+            guard let index = order.firstIndex(of: id), order.indices.contains(index + delta) else { return }
+            order.swapAt(index, index + delta)
+            deck.preferences[role.rawValue] = order
+        }
+    }
+}
+
+func heading(_ title: String, _ subtitle: String) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+        Text(title).font(.system(size: 30, weight: .bold, design: .rounded)).tracking(-0.8)
+        Text(subtitle).font(.system(size: 13)).foregroundStyle(muted)
+    }.frame(maxWidth: .infinity, alignment: .leading)
+}
+
+struct ProviderGlyph: View {
+    let provider: Provider
+    var size: CGFloat = 34
+    var body: some View {
+        Image(systemName: provider.icon)
+            .font(.system(size: size * 0.43, weight: .semibold))
+            .foregroundStyle(provider.tint)
+            .frame(width: size, height: size)
+            .background(provider.tint.opacity(0.15), in: RoundedRectangle(cornerRadius: size * 0.24))
+            .accessibilityHidden(true)
+    }
+}
+
+struct AccountCard: View {
+    let account: Account
+    let deck: Deck
+    let manual: () -> Void
+
+    var body: some View {
+        let reading = deck.latest(account.id)
+        let issue = deck.errors[account.id]
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 9) {
+                ProviderGlyph(provider: account.provider)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(account.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    Text(account.plan.isEmpty ? account.provider.name : account.plan)
+                        .font(.system(size: 10)).foregroundStyle(muted).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if account.enabled {
+                    Button(action: manual) { Image(systemName: "square.and.pencil") }
+                        .buttonStyle(.plain).foregroundStyle(muted).help("Enter usage")
+                }
+            }
+            if !account.enabled {
+                Text("Disabled").font(.system(size: 19, weight: .semibold)).foregroundStyle(muted).padding(.top, 6)
+            } else if let reading, let quota = reading.quotas.max(by: { $0.used < $1.used }) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text("\(Int(100 - quota.used))%").font(.system(size: 32, weight: .semibold, design: .monospaced))
+                    Text("left").font(.system(size: 11)).foregroundStyle(muted)
+                    Spacer()
+                    Text(quota.label).font(.system(size: 10)).foregroundStyle(muted).lineLimit(1)
+                }
+                GeometryReader { proxy in
+                    Capsule().fill(rule).overlay(alignment: .leading) {
+                        Capsule().fill(quota.used >= Double(account.ceiling) ? Color.orange : account.provider.tint)
+                            .frame(width: proxy.size.width * quota.used / 100)
+                    }
+                }.frame(height: 5).accessibilityLabel("\(Int(quota.used)) percent used")
+                HStack {
+                    Text(quota.resets == nil ? "Reset unavailable" : "Reset \(countdown(quota.resets))")
+                    Spacer()
+                    if let rate = deck.burn(account.id, quota: quota) {
+                        Text("+\(rate, specifier: "%.1f") pp/h")
+                    }
+                }.font(.system(size: 10, design: .monospaced)).foregroundStyle(muted)
+                if reading.quotas.count > 1 {
+                    DisclosureGroup("All quota windows") {
+                        ForEach(reading.quotas) { quota in
+                            HStack {
+                                Text(quota.label)
+                                Spacer()
+                                Text("\(Int(quota.used))% · \(countdown(quota.resets))")
+                            }.padding(.top, 4)
+                        }
+                    }.font(.caption2).foregroundStyle(muted)
+                }
+                Text(reading.source + " · " + reading.date.formatted(date: .abbreviated, time: .shortened))
+                    .font(.caption2).foregroundStyle(muted)
+            } else {
+                Text("Awaiting usage").font(.system(size: 19, weight: .semibold)).padding(.top, 6)
+            }
+            if let issue {
+                Text(issue).font(.caption2).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }.padding(15).frame(minHeight: 167)
+            .background(panel, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(rule))
+    }
+}
+
+struct DeckPrimaryButton: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(isEnabled ? ink : muted)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(isEnabled ? mint.opacity(configuration.isPressed ? 0.75 : 1) : rule,
+                        in: RoundedRectangle(cornerRadius: 8))
+    }
+}
