@@ -25,10 +25,10 @@ Shiftdeck reads the available quota windows and tracks percentage points consume
 
 ## Run agents on a headless Mac
 
-Run the CLI on the Mac that owns the checkout and provider sign-ins. From the MacBook, open an SSH terminal on the Studio. Use a persistent terminal multiplexer for sessions that need to survive disconnects.
+Run the CLI on the Mac that owns the checkout and provider sign-ins. From the MacBook, open an SSH terminal on the Studio. The example uses an SSH host alias named `studio` and assumes `shiftdeck` is on the Studio’s PATH. Use a persistent terminal multiplexer for sessions that need to survive disconnects.
 
 ```sh
-ssh -t macstudio.local
+ssh -t studio
 tmux new -As shiftdeck
 shiftdeck watch
 ```

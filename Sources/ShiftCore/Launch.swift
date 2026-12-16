@@ -15,12 +15,7 @@ public enum Launch {
         let actualDesktop = desktop && account.provider.desktop
         let task = "Role: \(role.rawValue)\n\n\(prompt)"
         if actualDesktop, account.provider == .codex || account.provider == .antigravity {
-            var link = URLComponents()
-            link.scheme = account.provider.rawValue
-            link.host = account.provider == .codex ? "new" : "open"
-            link.queryItems = [URLQueryItem(name: "prompt", value: pasteManually ? " " : task)]
-            if account.provider == .codex { link.queryItems?.append(URLQueryItem(name: "path", value: path)) }
-            try open(link.url)
+            try open(draftURL(provider: account.provider, task: pasteManually ? " " : task, path: path))
         } else if actualDesktop {
             let binary = try Commands.binary(account)
             try await Task.detached {
@@ -31,6 +26,17 @@ public enum Launch {
             try terminal(account, arguments: ["--", task], path: path)
         }
         return Handoff(account: account, role: role, title: title, directory: path, desktop: actualDesktop)
+    }
+
+    static func draftURL(provider: Provider, task: String, path: String) -> URL? {
+        var link = URLComponents()
+        link.scheme = provider.rawValue
+        link.host = provider == .codex ? "new" : "open"
+        link.queryItems = [URLQueryItem(name: "prompt", value: task)]
+        if provider == .codex { link.queryItems?.append(URLQueryItem(name: "path", value: path)) }
+        // Desktop handlers commonly decode queries as HTML form data.
+        link.percentEncodedQuery = link.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return link.url
     }
 
     public static func bookmark(_ reference: String) throws -> Provider {

@@ -87,6 +87,9 @@ struct ShiftCoreTests {
         equal(Usage.antigravity(agy).first?.used, 30)
         let link = "codex://threads/00000000-0000-4000-8000-000000000001?hostId=remote-control%3Astudio"
         equal(try Launch.bookmark(link), .codex)
+        let draft = try unwrap(Launch.draftURL(provider: .codex, task: "Update C++ & Swift", path: "/tmp/a+b"))
+        check(draft.absoluteString.contains("C%2B%2B"))
+        check(draft.absoluteString.contains("a%2Bb"))
         check((try? Launch.bookmark("file:///tmp/test.command")) == nil)
     }
 
