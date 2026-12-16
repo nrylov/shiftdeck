@@ -325,7 +325,25 @@ struct TaskDraftForm: View {
 struct PlannerSettingsForm: View {
     @ObservedObject var model: Dashboard
     @Environment(\.dismiss) private var dismiss
-    @State private var configuration = PlannerConfiguration()
+    private enum ModelSelection: Hashable {
+        case preset(String)
+        case custom
+    }
+
+    @State private var configuration: PlannerConfiguration
+    @State private var modelSelection: ModelSelection
+    @State private var draftModels: [PlannerProvider: String] = [:]
+    @State private var customModels: [PlannerProvider: String] = [:]
+
+    init(model: Dashboard) {
+        self.model = model
+        let saved = model.deck.plannerConfiguration
+        let provider = saved?.provider ?? .openAI
+        let id = saved?.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let configuration = PlannerConfiguration(provider: provider, model: id?.isEmpty == false ? id : nil)
+        _configuration = State(initialValue: configuration)
+        _modelSelection = State(initialValue: Self.selection(for: configuration))
+    }
     @State private var key = ""
     @State private var hasKey = false
     @State private var checking = false
@@ -333,10 +351,24 @@ struct PlannerSettingsForm: View {
 
     var body: some View {
         SheetFrame(title: "Planner settings", subtitle: "Choose the API that drafts task plans for Shiftdeck.") {
-            Picker("API provider", selection: $configuration.provider) {
+            Picker("API provider", selection: Binding(get: { configuration.provider }, set: chooseProvider)) {
                 ForEach(PlannerProvider.allCases) { Text($0.name).tag($0) }
             }
-            TextField("API model ID", text: $configuration.model).textFieldStyle(.roundedBorder)
+            VStack(alignment: .leading, spacing: 7) {
+                Picker("Model", selection: Binding(get: { modelSelection }, set: chooseModel)) {
+                    ForEach(configuration.provider.modelPresets) { preset in
+                        Text(preset.name + (preset == configuration.provider.recommendedModel ? " (recommended)" : ""))
+                            .tag(ModelSelection.preset(preset.id))
+                    }
+                    Text("Custom model…").tag(ModelSelection.custom)
+                }
+                if modelSelection == .custom {
+                    TextField("API model ID", text: $configuration.model).textFieldStyle(.roundedBorder)
+                } else if let preset = configuration.provider.modelPresets.first(where: { $0.id == configuration.model }) {
+                    Text(preset.description + " · " + preset.id).font(.caption).foregroundStyle(muted)
+                        .textSelection(.enabled)
+                }
+            }
             SecureField(hasKey ? "Replace saved API key" : "API key", text: $key).textFieldStyle(.roundedBorder)
             Text(hasKey ? "Key saved in macOS Keychain." : "Keys are saved to macOS Keychain.")
                 .font(.caption).foregroundStyle(muted)
@@ -351,27 +383,43 @@ struct PlannerSettingsForm: View {
                     .buttonStyle(DeckPrimaryButton()).disabled(model.demo || checking || configuration.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        .onAppear {
-            configuration = model.deck.plannerConfiguration ?? .init()
-        }
         .task(id: configuration.provider) {
             guard !model.demo else { return }
-            checking = true
-            defer { checking = false }
             let selected = configuration.provider
+            checking = true
+            defer { if configuration.provider == selected && !Task.isCancelled { checking = false } }
             do {
                 let found = try await Task.detached { try PlannerKeychain.read(selected) != nil }.value
-                if configuration.provider == selected { hasKey = found }
+                if configuration.provider == selected && !Task.isCancelled { hasKey = found }
             } catch {
-                if configuration.provider == selected { problem = error.localizedDescription }
+                if configuration.provider == selected && !Task.isCancelled { problem = error.localizedDescription }
             }
         }
-        .onChange(of: configuration.provider) { _, selected in
-            key = ""
-            hasKey = false
-            problem = nil
-            let saved = model.deck.plannerConfiguration
-            configuration.model = saved?.provider == selected ? saved?.model ?? "" : ""
+    }
+
+    private static func selection(for config: PlannerConfiguration) -> ModelSelection {
+        config.provider.modelPresets.contains { $0.id == config.model } ? .preset(config.model) : .custom
+    }
+
+    private func chooseProvider(_ provider: PlannerProvider) {
+        guard configuration.provider != provider else { return }
+        draftModels[configuration.provider] = configuration.model
+        let saved = model.deck.plannerConfiguration
+        let previous = draftModels[provider] ?? (saved?.provider == provider ? saved?.model : nil)
+        configuration = PlannerConfiguration(provider: provider, model: previous?.isEmpty == false ? previous : nil)
+        modelSelection = Self.selection(for: configuration)
+        key = ""
+        hasKey = false
+        problem = nil
+    }
+
+    private func chooseModel(_ newValue: ModelSelection) {
+        guard modelSelection != newValue else { return }
+        if modelSelection == .custom { customModels[configuration.provider] = configuration.model }
+        modelSelection = newValue
+        switch newValue {
+        case .preset(let id): configuration.model = id
+        case .custom: configuration.model = customModels[configuration.provider] ?? ""
         }
     }
 

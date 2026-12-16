@@ -19,7 +19,8 @@ struct ShiftCoreTests {
         try checks.testManualSessionOptions()
         try checks.testCoordinatorAssignmentsAndBatches()
         try checks.testPlannerClientsAndDependencies()
-        print("14 Shiftdeck checks passed.")
+        checks.testPlannerModelPresets()
+        print("15 Shiftdeck checks passed.")
     }
 
     func check(_ condition: @autoclosure () -> Bool, line: UInt = #line) {
@@ -226,6 +227,18 @@ struct ShiftCoreTests {
         deck.updateTask(a.id) { $0.phase = .completed }
         check(deck.isReady(review))
         check(deck.taskAssignments()[review.id]?.account.provider != account.provider)
+    }
+
+    func testPlannerModelPresets() {
+        for provider in PlannerProvider.allCases {
+            let ids = provider.modelPresets.map(\.id)
+            equal(Set(ids).count, ids.count)
+            equal(PlannerConfiguration(provider: provider).model, provider.recommendedModel.id)
+            equal(PlannerConfiguration(provider: provider, model: "fixed-custom-model").model, "fixed-custom-model")
+        }
+        equal(PlannerConfiguration().model, "gpt-6-luna")
+        equal(PlannerProvider.anthropic.recommendedModel.id, "claude-sonnet-5-5")
+        equal(PlannerProvider.openRouter.recommendedModel.id, "openai/gpt-6-luna")
     }
 
     func testPlannerClientsAndDependencies() throws {

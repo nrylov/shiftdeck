@@ -31,7 +31,7 @@ Add an individual task or use **Draft plan** to turn a goal into a proposed set 
 
 **Review & open** lets you adjust an individual assignment. **Dispatch ready…** previews a batch and launches one ready task per available project in Terminal. A project with an opened queue task is available for batch work again after you mark that task complete.
 
-The coordinator can route queued tasks locally without an API key. For plan generation, use **Planner settings** to choose OpenAI, Anthropic, or OpenRouter and enter a model ID and API key. Shiftdeck saves the key in macOS Keychain. **Generate plan** sends the goal you typed to that provider and incurs API usage. Your dispatched coding sessions use their own selected subscription accounts.
+The coordinator can route queued tasks locally without an API key. For plan generation, use **Planner settings** to choose OpenAI, Anthropic, or OpenRouter and enter its API key. Start with the recommended model in the dropdown or select **Custom model…** to enter another API model ID. Shiftdeck saves the key in macOS Keychain. **Generate plan** sends the goal you typed to that provider and incurs API usage. Your dispatched coding sessions use their own selected subscription accounts.
 
 - [OpenAI Responses API](https://platform.openai.com/docs/api-reference/responses/create)
 - [Anthropic Messages API](https://platform.claude.com/docs/en/api/messages/create)

@@ -13,6 +13,31 @@ public enum PlannerProvider: String, Codable, CaseIterable, Identifiable, Sendab
         }
     }
 
+    public var recommendedModel: PlannerModelPreset { modelPresets[0] }
+
+    public var modelPresets: [PlannerModelPreset] {
+        switch self {
+        case .openAI:
+            [
+                PlannerModelPreset(id: "gpt-6-luna", name: "GPT-6 Luna", description: "Low-cost task breakdowns"),
+                PlannerModelPreset(id: "gpt-6.2-sol", name: "GPT-6.2 Sol", description: "More detailed planning"),
+                PlannerModelPreset(id: "gpt-6.3-astra", name: "GPT-6.3 Astra", description: "Complex plans and dependencies")
+            ]
+        case .anthropic:
+            [
+                PlannerModelPreset(id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", description: "Balanced planning and coding judgment"),
+                PlannerModelPreset(id: "claude-haiku-5-5", name: "Claude Haiku 5.5", description: "Fast, low-cost task breakdowns"),
+                PlannerModelPreset(id: "claude-opus-5-5", name: "Claude Opus 5.5", description: "Complex plans and dependencies")
+            ]
+        case .openRouter:
+            [
+                PlannerModelPreset(id: "openai/gpt-6-luna", name: "GPT-6 Luna", description: "Low-cost task breakdowns"),
+                PlannerModelPreset(id: "openai/gpt-6.2-sol", name: "GPT-6.2 Sol", description: "More detailed planning"),
+                PlannerModelPreset(id: "anthropic/claude-sonnet-5.5", name: "Claude Sonnet 5.5", description: "Balanced planning and coding judgment")
+            ]
+        }
+    }
+
     var endpoint: URL {
         let value: String
         switch self {
@@ -24,13 +49,19 @@ public enum PlannerProvider: String, Codable, CaseIterable, Identifiable, Sendab
     }
 }
 
+public struct PlannerModelPreset: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let description: String
+}
+
 public struct PlannerConfiguration: Codable, Sendable {
     public var provider: PlannerProvider
     public var model: String
 
-    public init(provider: PlannerProvider = .openAI, model: String = "") {
+    public init(provider: PlannerProvider = .openAI, model: String? = nil) {
         self.provider = provider
-        self.model = model
+        self.model = model ?? provider.recommendedModel.id
     }
 }
 
