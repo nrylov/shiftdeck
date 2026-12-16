@@ -33,6 +33,19 @@ extension Provider {
 }
 
 @MainActor
+enum SessionPage {
+    case muse(MuseConversation)
+    case provider(SessionControls)
+
+    var id: String {
+        switch self {
+        case .muse(let conversation): "muse:" + conversation.session.sessionID
+        case .provider(let controls): controls.session.account.id + ":" + controls.session.sessionID
+        }
+    }
+}
+
+@MainActor
 final class Dashboard: ObservableObject {
     let store = Store()
     @Published var demo = CommandLine.arguments.contains("--demo")
@@ -41,9 +54,10 @@ final class Dashboard: ObservableObject {
     @Published var refreshing = false
     @Published var problem: String?
     @Published var notice: String?
-    @Published var museSheet: MuseConversation?
+    @Published var sessionPage: SessionPage?
     private var museConversations: [String: MuseConversation] = [:]
-    private var pendingMuse: MuseConversation?
+    private var providerSessions: [String: SessionControls] = [:]
+    private var pendingSession: SessionPage?
 
     init() {
         do { deck = demo ? .demo() : try store.read() }
@@ -86,21 +100,41 @@ final class Dashboard: ObservableObject {
         let conversation = MuseConversation(session: session, draft: draft)
         try await conversation.connect(isNew: true)
         museConversations[session.sessionID.lowercased()] = conversation
-        pendingMuse = conversation
+        pendingSession = .muse(conversation)
     }
 
-    func presentPendingMuse() {
-        if let pendingMuse {
-            museSheet = pendingMuse
-            self.pendingMuse = nil
+    func newProvider(_ session: Handoff, draft: String) async throws -> Handoff {
+        let controls = SessionControls(session: session, draft: draft)
+        try await controls.connect(new: true)
+        providerSessions[sessionKey(controls.session)] = controls
+        pendingSession = .provider(controls)
+        return controls.session
+    }
+
+    func presentPendingSession() {
+        if let pendingSession {
+            sessionPage = pendingSession
+            self.pendingSession = nil
         }
     }
 
-    func openMuse(_ session: Handoff) {
-        let key = session.sessionID.lowercased()
-        let conversation = museConversations[key] ?? MuseConversation(session: session)
-        museConversations[key] = conversation
-        museSheet = conversation
+    private func sessionKey(_ session: Handoff) -> String {
+        let reference = URL(string: session.sessionID)?.lastPathComponent ?? session.sessionID
+        return session.account.id + ":" + reference.lowercased()
+    }
+
+    func openSession(_ session: Handoff) {
+        let key = sessionKey(session)
+        if session.account.provider == .muse {
+            let museKey = session.sessionID.lowercased()
+            let conversation = museConversations[museKey] ?? MuseConversation(session: session)
+            museConversations[museKey] = conversation
+            sessionPage = .muse(conversation)
+        } else {
+            let controls = providerSessions[key] ?? SessionControls(session: session)
+            providerSessions[key] = controls
+            sessionPage = .provider(controls)
+        }
     }
 
     func reopen(_ session: Handoff) {
@@ -154,7 +188,7 @@ struct DashboardView: View {
     @State private var editing: Account?
     @State private var manual: Account?
     @State private var reference: Handoff?
-    @State private var inspection: Handoff?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sessionSearch = ""
     @State private var sessionAccount = ""
 
@@ -173,25 +207,45 @@ struct DashboardView: View {
                         .padding(.horizontal, 28).padding(.vertical, 6).background(mint)
                 }
                 Divider().overlay(rule)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 25) {
-                        switch page {
-                        case .overview: overview
-                        case .sessions: sessions
-                        case .coordinator:
-                            CoordinatorView(model: model) { item in
-                                prior = nil
-                                queuedTask = item
-                                compose = true
+                ZStack {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 25) {
+                            switch page {
+                            case .overview: overview
+                            case .sessions: sessions
+                            case .coordinator:
+                                CoordinatorView(model: model) { item in
+                                    prior = nil
+                                    queuedTask = item
+                                    compose = true
+                                }
+                            case .accounts: accounts
+                            case .routing: routing
                             }
-                        case .accounts: accounts
-                        case .routing: routing
                         }
+                        .frame(maxWidth: 1250, alignment: .leading)
+                        .padding(28)
+                        .frame(maxWidth: .infinity)
                     }
-                    .frame(maxWidth: 1250, alignment: .leading)
-                    .padding(28)
-                    .frame(maxWidth: .infinity)
+                    .allowsHitTesting(model.sessionPage == nil)
+                    .accessibilityHidden(model.sessionPage != nil)
+                    .opacity(model.sessionPage == nil ? 1 : 0)
+
+                    if let session = model.sessionPage {
+                        Group {
+                            switch session {
+                            case .muse(let conversation):
+                                MuseSessionView(conversation: conversation, demo: model.demo, back: closeSession)
+                            case .provider(let controls):
+                                SessionInspector(controls: controls, demo: model.demo, back: closeSession)
+                            }
+                        }
+                        .id(session.id)
+                        .transition(reduceMotion ? .opacity : .offset(x: 24).combined(with: .opacity))
+                    }
                 }
+                .clipped()
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.sessionPage?.id)
             }
         }
         .background(ink)
@@ -204,17 +258,17 @@ struct DashboardView: View {
         .onChange(of: page) { _, value in
             if value == .sessions { Task { await model.scan() } }
         }
-        .sheet(isPresented: $compose, onDismiss: model.presentPendingMuse) { Compose(model: model, prior: prior, queuedTask: queuedTask) }
-        .sheet(item: $model.museSheet) { MuseSessionView(conversation: $0, demo: model.demo) }
+        .sheet(isPresented: $compose, onDismiss: model.presentPendingSession) { Compose(model: model, prior: prior, queuedTask: queuedTask) }
         .sheet(isPresented: $bookmark) { BookmarkForm(model: model) }
         .sheet(item: $editing) { AccountForm(model: model, account: $0) }
         .sheet(item: $manual) { ReadingForm(model: model, account: $0) }
         .sheet(item: $reference) { SessionReferenceForm(model: model, session: $0) }
-        .sheet(item: $inspection) { SessionInspector(session: $0, demo: model.demo) }
         .alert("Shiftdeck", isPresented: Binding(get: { model.problem != nil }, set: { if !$0 { model.problem = nil } })) {
             Button("OK") { model.problem = nil }
         } message: { Text(model.problem ?? "") }
     }
+
+    private func closeSession() { model.sessionPage = nil }
 
     var sidebar: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -227,7 +281,7 @@ struct DashboardView: View {
                 Text("Shiftdeck").font(.system(size: 20, weight: .bold, design: .rounded))
             }.padding(.bottom, 26)
             ForEach(Page.allCases, id: \.self) { item in
-                Button { page = item } label: {
+                Button { closeSession(); page = item } label: {
                     Label(item.rawValue, systemImage: item.icon)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(page == item ? mint : muted)
@@ -254,7 +308,7 @@ struct DashboardView: View {
 
     var toolbar: some View {
         HStack(spacing: 12) {
-            Text(page.rawValue).font(.system(size: 13, weight: .semibold)).foregroundStyle(muted)
+            Text(model.sessionPage == nil ? page.rawValue : "Session").font(.system(size: 13, weight: .semibold)).foregroundStyle(muted)
             Spacer()
             if let notice = model.notice {
                 Text(notice).font(.caption).foregroundStyle(mint)
@@ -374,21 +428,15 @@ struct DashboardView: View {
                     .font(.caption).foregroundStyle(muted).lineLimit(1).truncationMode(.middle)
             }
             Spacer()
-            if session.account.provider == .muse && !session.sessionID.isEmpty {
-                Button("Open in Shiftdeck") { model.openMuse(session) }
+            if session.sessionID.isEmpty {
+                Button("Add link or ID") { reference = session }
             } else {
-                if !session.sessionID.isEmpty {
-                    Button("Inspect") { inspection = session }
-                }
-                let profileOnly = session.sessionID.hasPrefix("claude://") && Launch.desktopApplication(for: session.account) != nil
-                Button(session.sessionID.isEmpty ? "Add link or ID" : profileOnly ? "Open profile" : "Open") {
-                    if session.sessionID.isEmpty { reference = session } else { model.reopen(session) }
-                }
+                Button("Open in Shiftdeck") { model.openSession(session) }
             }
             Button("Continue…") { prior = session; queuedTask = nil; compose = true }
             Menu {
-                if session.account.provider == .muse && !session.sessionID.isEmpty {
-                    Button("Open in Terminal") { model.reopen(session) }
+                if !session.sessionID.isEmpty {
+                    Button(session.account.provider == .muse ? "Open in Terminal" : "Open in provider") { model.reopen(session) }
                 }
                 if recent {
                     Button("Bookmark") {

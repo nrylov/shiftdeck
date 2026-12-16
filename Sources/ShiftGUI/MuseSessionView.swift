@@ -4,7 +4,8 @@ import SwiftUI
 struct MuseSessionView: View {
     @ObservedObject var conversation: MuseConversation
     let demo: Bool
-    @Environment(\.dismiss) private var dismiss
+    let back: () -> Void
+    @State private var showActivity = false
     @State private var follow = true
     @State private var providerModels: [AgentModel] = []
 
@@ -14,13 +15,15 @@ struct MuseSessionView: View {
             Divider()
             HStack(spacing: 0) {
                 transcript
-                Divider()
-                sidebar
+                if showActivity {
+                    Divider()
+                    sidebar
+                }
             }
             Divider()
             composer
         }
-        .frame(minWidth: 790, idealWidth: 1040, minHeight: 550, idealHeight: 710)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(rail)
         .task {
             guard !demo else { return }
@@ -33,6 +36,7 @@ struct MuseSessionView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
+            SessionBackButton(action: back)
             ProviderGlyph(provider: .muse, size: 39)
             VStack(alignment: .leading, spacing: 3) {
                 Text(conversation.session.title).font(.title3.weight(.semibold)).lineLimit(1)
@@ -51,7 +55,7 @@ struct MuseSessionView: View {
                     }
                 } label: { Label("Open in Terminal", systemImage: "terminal") }.disabled(demo)
             }
-            Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button { showActivity.toggle() } label: { Label("Activity", systemImage: "sidebar.right") }
         }.padding(16)
     }
 

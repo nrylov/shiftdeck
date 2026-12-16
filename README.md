@@ -56,19 +56,25 @@ Open **Sessions** in live mode to find existing sessions and search by title, wo
 
 Imported session metadata stays in the same local store as your bookmarks. Discovery reads IDs, titles, workspace paths and timestamps from provider listings or indexes.
 
-## Inspect and reply to an existing session
+## Work in the session view
 
-Choose **Sessions → Inspect** for recent messages and available task activity. The inspector follows the local transcript while it is open. It can show Claude subagent records, Codex tool and subagent activity, Antigravity child conversations, and Muse tool activity. Available local records vary by provider and session. See the original session for native controls and approvals.
+Choose **Sessions → Open in Shiftdeck** to open a conversation in the main window. **Back** returns to your previous view with the same search and filters. The **Activity** button shows available tool and subagent records. Active in-app connections and drafts survive navigation while Shiftdeck is running.
 
-**Queue follow-up** sends to an existing Codex thread or to a Claude Cloud or Remote Control session when Shiftdeck can identify its provider session ID. Claude requires the CLI profile for the account that owns the session. For an existing local Claude Code session without Remote Control, open the original app to reply. Shiftdeck opens Grok and CLI Antigravity sessions in Terminal for direct control. Muse has its own in-app chat.
+- **Codex.** Choose **Shiftdeck** under **Open in** for a new session, or **Control here** on an existing thread. Send, steer, interrupt, and decide supported command and file approvals from the conversation. Shiftdeck connects to the local Codex daemon when available. A thread owned by a separate app-server process may require releasing it in that client first. **Queue follow-up** remains available where Codex accepts it.
+- **Antigravity CLI.** Choose **Shiftdeck** to start an ACP session, or **Control here** to resume a saved CLI conversation after exiting it in the original terminal. Stream replies, stop the turn, and decide tool permissions. Desktop conversations link back to Antigravity.
+- **Claude.** Send follow-ups to a Cloud or Remote Control session when Shiftdeck can identify its provider session ID. The CLI profile must match the account. Local desktop sessions and approvals use the native app.
+- **Grok.** Open the provider terminal for interaction.
 
-The inspector reads recent messages and task state in memory. Session discovery and background refresh keep only the session inventory and usage history on disk. Use `shiftdeck inspect ID` in an SSH shell to see activity, or add `--messages` for recent transcript text.
+Use `shiftdeck inspect ID` in an SSH shell to see activity, or add `--messages` for recent transcript text.
+
+- [Codex App Server](https://learn.chatgpt.com/docs/app-server)
+- [Antigravity Agent Client Protocol](https://antigravity.google/docs/ide/extensions/acp/)
 
 ## Work with Muse inside Shiftdeck
 
 Choose Muse under **New session** and leave **Open in** on **Preferred**, or choose **Shiftdeck**. Review the draft and send it from the in-app chat. It streams replies, formats Markdown, displays tool activity and subagents, and offers one-time approval, input, queue, steer, and stop controls. Replies can include headings, lists, tables, links, and code blocks with a copy button. The original Muse sandbox and approval policy still apply.
 
-For a previous Muse session, choose **Sessions → Open in Shiftdeck**. You can read the transcript immediately and use **Resume here** to connect to the same session. If Muse was started in a terminal-only mode, exit that terminal session first so the saved session becomes available to resume. An attachable native session can remain open in another client. Closing the Shiftdeck chat window keeps its connection open while Shiftdeck is running.
+For a previous Muse session, choose **Sessions → Open in Shiftdeck**. You can read the transcript immediately and use **Resume here** to connect to the same session. If Muse was started in a terminal-only mode, exit that terminal session first so the saved session becomes available to resume. An attachable native session can remain open in another client. Going back to the session list keeps its connection open while Shiftdeck is running.
 
 - [Muse Code session protocol](https://dev.meta.ai/docs/muse-code)
 - [Muse session hosting and attachment](https://dev.meta.ai/docs/muse-code/changelog)

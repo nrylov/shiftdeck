@@ -70,11 +70,15 @@ struct Compose: View {
 
     private var options: SessionOptions { SessionOptions(model: modelID, effort: effort) }
 
-    private var inShiftdeck: Bool { account?.provider == .muse && surface != "terminal" }
+    private var supportsShiftdeck: Bool {
+        account.map { [.muse, .codex, .antigravity].contains($0.provider) } ?? false
+    }
+
+    private var inShiftdeck: Bool { (supportsShiftdeck && surface == "in-app") || (account?.provider == .muse && surface == "preferred") }
 
     private var desktop: Bool {
         guard let account else { return false }
-        return account.provider.desktop && surface != "terminal"
+        return !inShiftdeck && account.provider.desktop && surface != "terminal"
             && (surface == "desktop" || (!options.isConfigured
                 && (account.configDirectory.isEmpty || Launch.desktopApplication(for: account) != nil)))
     }
@@ -134,9 +138,8 @@ struct Compose: View {
                 }
                 Picker("Open in", selection: $surface) {
                     Text("Preferred").tag("preferred")
-                    if account?.provider == .muse {
-                        Text("Shiftdeck").tag("in-app")
-                    } else if account?.provider.desktop == true {
+                    if supportsShiftdeck { Text("Shiftdeck").tag("in-app") }
+                    if account?.provider.desktop == true {
                         Text("Desktop").tag("desktop")
                     }
                     Text("Terminal").tag("terminal")
@@ -183,7 +186,7 @@ struct Compose: View {
         }
             .onChange(of: author) { _, _ in choice = "" }
             .onChange(of: account?.provider) { previous, next in
-                if (surface == "in-app" && next != .muse) || (surface == "desktop" && next?.desktop != true) {
+                if (surface == "in-app" && !supportsShiftdeck) || (surface == "desktop" && next?.desktop != true) {
                     surface = "preferred"
                 }
                 if previous != nil && previous != next {
@@ -255,14 +258,18 @@ struct Compose: View {
                     var isDirectory: ObjCBool = false
                     guard path.hasPrefix("/"), FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
                           isDirectory.boolValue else { throw DeckError("Choose an existing workspace folder.") }
-                    _ = try options.arguments(for: .muse, prompt: prompt)
-                    var muse = Handoff(account: account, role: role, title: sessionName, directory: path, desktop: false)
-                    muse.sessionID = MuseClient.newID()
-                    muse.attachInTerminal = true
-                    muse.options = options
+                    _ = try options.arguments(for: account.provider, prompt: prompt)
+                    var record = Handoff(account: account, role: role, title: sessionName, directory: path, desktop: false)
+                    record.options = options
                     let draft = prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : "Role: \(role.rawValue)\n\n" + prompt
-                    try await model.newMuse(muse, draft: draft)
-                    session = muse
+                    if account.provider == .muse {
+                        record.sessionID = MuseClient.newID()
+                        record.attachInTerminal = true
+                        try await model.newMuse(record, draft: draft)
+                        session = record
+                    } else {
+                        session = try await model.newProvider(record, draft: draft)
+                    }
                 } else {
                     session = try await Launch.start(account: account, role: role,
                         title: sessionName,
