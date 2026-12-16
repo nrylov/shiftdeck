@@ -7,12 +7,14 @@ public struct RecentSession: Codable, Identifiable, Sendable {
     public let directory: String
     public let updated: Date?
     public let desktop: Bool
+    public var attachInTerminal: Bool? = nil
     public var id: String { "\(accountID):\(reference)" }
 
     public func handoff(for account: Account, reference override: String? = nil) -> Handoff {
         var value = Handoff(account: account, role: .implementer, title: title, directory: directory, desktop: desktop)
         value.date = updated ?? .now
         value.sessionID = override ?? reference
+        value.attachInTerminal = attachInTerminal
         return value
     }
 }
@@ -22,25 +24,8 @@ public enum Sessions {
         switch account.provider {
         case .codex: return try codex(account)
         case .claude: return try claude(account)
-        case .muse:
-            let output = try Commands.run(try Commands.binary(account), ["sessions", "--json"], account: account)
-            guard let rows = Usage.json(output)?["sessions"] as? [Usage.Object] else {
-                throw DeckError("Muse did not return a session list.")
-            }
-            return rows.compactMap { row in
-                guard let id = uuid(row["sessionId"]), row["attachable"] as? Bool == true else { return nil }
-                return RecentSession(accountID: account.id, reference: id,
-                    title: row["name"] as? String ?? row["workspaceLabel"] as? String ?? "Muse session",
-                    directory: "", updated: nil, desktop: false)
-            }
-        case .antigravity:
-            let binary = try Commands.binary(account)
-            let help = try Commands.run(binary, ["conversations", "list", "--help"], account: account, timeout: 5)
-            guard help.contains("--sort"), help.contains("--limit") else {
-                throw DeckError("Update agy for saved conversations.")
-            }
-            let output = try Commands.run(binary, ["conversations", "list", "--limit", "0"], account: account)
-            return antigravityRows(output, account: account)
+        case .muse: return try muse(account)
+        case .antigravity: return try antigravity(account)
         case .grok:
             let output = try Commands.run(try Commands.binary(account), ["sessions", "list", "--all", "--limit", "30"], account: account)
             return output.split(whereSeparator: \.isNewline).compactMap { line in
@@ -53,21 +38,9 @@ public enum Sessions {
     }
 
     private static func codex(_ account: Account) throws -> [RecentSession] {
-        let request = """
-        {"id":1,"method":"initialize","params":{"clientInfo":{"name":"shiftdeck","version":"0.2.0"}}}
-        {"method":"initialized"}
-        {"id":2,"method":"thread/list","params":{"limit":40,"sortKey":"updated_at","useStateDbOnly":true}}
-        """
-        let binary = try Commands.binary(account)
-        let output = try Commands.run(binary, ["app-server", "--listen", "stdio://"], account: account,
-                                      input: request + "\n", timeout: 15) { value in
-            value.split(whereSeparator: \.isNewline).contains { Usage.json(String($0))?["id"] as? Int == 2 }
-        }
-        let response = output.split(whereSeparator: \.isNewline).compactMap { Usage.json(String($0)) }
-            .first { $0["id"] as? Int == 2 }
-        guard let result = response?["result"] as? Usage.Object, let rows = result["data"] as? [Usage.Object] else {
-            throw DeckError("Codex did not return a thread list.")
-        }
+        let result = try Commands.rpc(account, arguments: ["app-server", "--listen", "stdio://"],
+                                      method: "thread/list", params: ["limit": 40, "sortKey": "updated_at", "useStateDbOnly": true])
+        guard let rows = result["data"] as? [Usage.Object] else { return [] }
         return rows.compactMap { row in
             guard let id = uuid(row["id"]), row["ephemeral"] as? Bool != true else { return nil }
             return RecentSession(accountID: account.id, reference: "codex://threads/\(id)",
@@ -76,15 +49,113 @@ public enum Sessions {
         }
     }
 
-    static func claude(_ account: Account, home: URL = .homeDirectory) throws -> [RecentSession] {
-        let root: URL
-        if let path = account.desktopDataDirectory, !path.isEmpty {
-            root = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-        } else {
-            let folder = account.id == "claude-b" ? "Claude-Account2" : "Claude"
-            root = home.appending(path: "Library/Application Support/\(folder)")
+    static func muse(_ account: Account) throws -> [RecentSession] {
+        let result = try Commands.rpc(account, arguments: ["serve"],
+                                      method: "session/list", params: ["limit": 30])
+        let registry = try? Commands.run(try Commands.binary(account), ["sessions", "--json"], account: account, timeout: 5)
+        let running = registry.flatMap(Usage.json)?["sessions"] as? [Usage.Object] ?? []
+        let attachable = Set(running.compactMap { $0["attachable"] as? Bool == true ? uuid($0["sessionId"]) : nil })
+        let rows = result["sessions"] as? [Usage.Object] ?? []
+        var sessions = rows.compactMap { row -> RecentSession? in
+            guard let id = uuid(row["sessionId"]) else { return nil }
+            return RecentSession(accountID: account.id, reference: id,
+                       title: title(row["name"] ?? row["generatedName"] ?? row["title"], row["firstUserPrompt"], fallback: "Muse session"),
+                       directory: row["workspaceRoot"] as? String ?? "",
+                       updated: isoDate(row["lastActivityAt"] as? String ?? row["updatedAt"] as? String),
+                       desktop: false, attachInTerminal: attachable.contains(id))
         }
-        let index = root.appending(path: "claude-code-sessions", directoryHint: .isDirectory)
+        let listed = Set(sessions.map(\.reference))
+        sessions += running.compactMap { row in
+            guard let id = uuid(row["sessionId"]), attachable.contains(id), !listed.contains(id) else { return nil }
+            return RecentSession(accountID: account.id, reference: id,
+                       title: title(row["name"], row["workspaceLabel"], fallback: "Muse session"),
+                       directory: "", updated: .now, desktop: false, attachInTerminal: true)
+        }
+        return Array(sorted(sessions).prefix(30))
+    }
+
+    static func antigravity(_ account: Account, home: URL = .homeDirectory) throws -> [RecentSession] {
+        var results: [RecentSession] = []
+        var failed: Error?
+        for (folder, desktop) in [("antigravity", true), ("antigravity-cli", false)] {
+            let db = home.appending(path: ".gemini/\(folder)/conversation_summaries.db")
+            if !FileManager.default.fileExists(atPath: db.path) { continue }
+            let query = """
+            SELECT conversation_id, title, preview, workspace_uris, last_modified_time
+            FROM conversation_summaries
+            WHERE parent_conversation_id = '' AND step_count > 0
+              AND (source != 'CORTEX_TRAJECTORY_SOURCE_CLI' OR \(desktop ? 0 : 1))
+            ORDER BY last_modified_time DESC LIMIT 30
+            """
+            do {
+                let rows = try summaryRows(db: db, query: query, account: account)
+                results += rows.compactMap { row in
+                    guard let id = uuid(row["conversation_id"]) else { return nil }
+                    let data = Data((row["workspace_uris"] as? String ?? "").utf8)
+                    let uris = (try? JSONSerialization.jsonObject(with: data)) as? [String] ?? []
+                    let folder = uris.compactMap(URL.init(string:)).first(where: \.isFileURL)?.path ?? ""
+                    return RecentSession(accountID: account.id, reference: id,
+                             title: title(row["title"], row["preview"], fallback: "Antigravity session"),
+                             directory: folder, updated: isoDate(row["last_modified_time"] as? String), desktop: desktop)
+                }
+            } catch { failed = error }
+        }
+        if results.isEmpty {
+            do {
+                let binary = try Commands.binary(account)
+                let help = try Commands.run(binary, ["conversations", "list", "--help"], account: account, timeout: 5)
+                guard help.contains("--limit") else { throw DeckError("Update agy for saved conversations.") }
+                let output = try Commands.run(binary, ["conversations", "list", "--limit", "0"], account: account)
+                return antigravityRows(output, account: account)
+            } catch { throw failed ?? error }
+        }
+        var seen: Set<String> = []
+        return Array(sorted(results).filter { seen.insert($0.reference).inserted }.prefix(40))
+    }
+
+    static func summaryRows(db: URL, query: String, account: Account) throws -> [Usage.Object] {
+        guard FileManager.default.fileExists(atPath: db.path) else { return [] }
+        let arguments = ["-readonly", "-json"]
+        let output: String
+        do {
+            output = try Commands.run("/usr/bin/sqlite3", arguments + [db.path, query], account: account, timeout: 5)
+        } catch {
+            // A stopped Electron app can leave WAL mode configured without a WAL file.
+            // Never ignore WAL data from an active writer.
+            guard !FileManager.default.fileExists(atPath: db.path + "-wal") else { throw error }
+            output = try Commands.run("/usr/bin/sqlite3",
+                                      arguments + [db.absoluteString + "?immutable=1", query], account: account, timeout: 5)
+        }
+        return (try? JSONSerialization.jsonObject(with: Data(output.utf8))) as? [Usage.Object] ?? []
+    }
+
+    static func isoDate(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions.insert(.withFractionalSeconds)
+        if let date = iso.date(from: value) { return date }
+        iso.formatOptions.remove(.withFractionalSeconds)
+        if let date = iso.date(from: value) { return date }
+        for format in ["yyyy-MM-dd HH:mm:ss.SSSSSSSSSXXXXX", "yyyy-MM-dd HH:mm:ssXXXXX", "yyyy-MM-dd HH:mm:ss"] {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = .gmt
+            formatter.dateFormat = format
+            if let date = formatter.date(from: value) { return date }
+        }
+        return nil
+    }
+
+    static func claudeIndex(_ account: Account, home: URL = .homeDirectory) -> URL {
+        let folder = account.id == "claude-b" ? "Claude-Account2" : "Claude"
+        let custom = account.desktopDataDirectory.flatMap { $0.isEmpty ? nil : $0 }
+        let root = custom.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+            ?? home.appending(path: "Library/Application Support/\(folder)")
+        return root.appending(path: "claude-code-sessions", directoryHint: .isDirectory)
+    }
+
+    static func claude(_ account: Account, home: URL = .homeDirectory) throws -> [RecentSession] {
+        let index = claudeIndex(account, home: home)
         if !FileManager.default.fileExists(atPath: index.path) { return [] }
         guard let entries = FileManager.default.enumerator(at: index, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
                                                             options: [.skipsHiddenFiles, .skipsPackageDescendants]) else {

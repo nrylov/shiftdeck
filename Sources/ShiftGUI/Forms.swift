@@ -218,6 +218,9 @@ struct AccountForm: View {
     @State var account: Account
     @Environment(\.dismiss) private var dismiss
     @State private var error: String?
+    @State private var signIn: ClaudeConnection?
+    @State private var emailHint = ""
+    @State private var checking = false
 
     var body: some View {
         SheetFrame(title: account.provider.name, subtitle: "Configure this subscription profile.") {
@@ -244,15 +247,45 @@ struct AccountForm: View {
                         .font(.caption).foregroundStyle(muted)
                 }
             }
+            if account.provider == .claude {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        Text("Claude Code sign-in").font(.headline)
+                        Spacer()
+                        Button(checking ? "Checking…" : "Check sign-in") { Task { await checkConnection() } }
+                            .disabled(model.demo || checking)
+                    }
+                    if let signIn {
+                        if signIn.signedIn {
+                            let summary = [signIn.accountEmail, signIn.plan].compactMap { $0 }.joined(separator: " · ")
+                            Text(summary.isEmpty ? "CLI connected" : summary).font(.caption).foregroundStyle(mint)
+                        } else {
+                            Text("CLI sign-in required for quota polling and sending Remote Control follow-ups.")
+                                .font(.caption).foregroundStyle(muted)
+                        }
+                        if signIn.matchesPrimary {
+                            Text("This CLI profile is signed in as the primary account. Use the second account in the browser.")
+                                .font(.caption).foregroundStyle(.orange)
+                        }
+                    }
+                    TextField("Email for browser sign-in (optional)", text: $emailHint).textFieldStyle(.roundedBorder)
+                    if account.id == "claude-b" {
+                        Text("If your browser opens the primary login, open the sign-in URL from Terminal in a private window and choose your second account.")
+                            .font(.caption).foregroundStyle(muted)
+                    }
+                }.padding(12).background(panel, in: RoundedRectangle(cornerRadius: 8))
+            }
             Stepper("Stop routing at \(account.ceiling)% used", value: Binding(get: { account.ceiling },
                 set: { account.stopAt = $0 }), in: 1...100)
             if let error { Text(error).foregroundStyle(.orange) }
             HStack {
                 Button("Cancel", role: .cancel) { dismiss() }
                 Spacer()
-                Button("Sign in via CLI") {
-                    do { try Launch.signIn(account) }
-                    catch { self.error = error.localizedDescription }
+                Button(account.provider == .claude ? "Connect Claude Code…" : "Sign in via CLI") {
+                    do {
+                        try Launch.signIn(account, email: emailHint.trimmingCharacters(in: .whitespacesAndNewlines))
+                        error = nil
+                    } catch { self.error = error.localizedDescription }
                 }.disabled(model.demo)
                 Button("Save") {
                     model.save { deck in
@@ -283,6 +316,24 @@ struct AccountForm: View {
                 }.buttonStyle(.borderedProminent).tint(mint)
                     .disabled(account.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+        }
+        .task { await checkConnection() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await checkConnection() }
+        }
+    }
+
+    private func checkConnection() async {
+        guard account.provider == .claude, !model.demo, !checking else { return }
+        checking = true
+        defer { checking = false }
+        let current = account
+        let primary = current.id == "claude-b" ? model.deck.accounts.first(where: { $0.id == "claude-a" }) : nil
+        do {
+            let result = try await Task.detached { try ClaudeConnection.check(current, primary: primary) }.value
+            if current.configDirectory == account.configDirectory { signIn = result }
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 

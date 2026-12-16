@@ -29,9 +29,17 @@ Open **Sessions** in live mode to find existing sessions and search by title, wo
 
 - Codex lists recent threads scoped to the machine running Shiftdeck. On the Studio, this includes threads opened from a MacBook through Remote Control. Save a full desktop link when you want to preserve the remote-host address. Shiftdeck matches that bookmark to the local thread by ID.
 - Claude reads the local desktop Code session indexes for the default account and `Claude-Account2`. A custom profile can specify its desktop data directory under **Accounts → Edit**. **Open profile** activates a separate launcher, where you can select the session by title.
-- Antigravity discovers saved conversations when `agy conversations list` is available and resumes them in the CLI. Muse discovers attachable running sessions. Grok integration uses its local session list when enabled.
+- Antigravity reads the desktop and CLI conversation indexes. Desktop conversations open Antigravity, where you select the matching title. Muse lists saved sessions through its session protocol and uses the running registry to offer terminal attach. Grok uses its local session list when enabled.
 
 Imported session metadata stays in the same local store as your bookmarks. Discovery reads IDs, titles, workspace paths and timestamps from provider listings or indexes.
+
+## Inspect and reply to an existing session
+
+Choose **Sessions → Inspect** for recent messages and available task activity. The inspector follows the local transcript while it is open. It can show Claude subagent records, Codex tool and subagent activity, Antigravity child conversations, and Muse tool activity. Available local records vary by provider and session. See the original session for native controls and approvals.
+
+**Queue follow-up** sends to an existing Codex thread or to a Claude Cloud or Remote Control session when Shiftdeck can identify its provider session ID. Claude requires the CLI profile for the account that owns the session. For an existing local Claude Code session without Remote Control, open the original app to reply. Shiftdeck opens Muse, Grok and CLI Antigravity sessions in Terminal for direct control.
+
+The inspector reads recent messages and task state in memory. Session discovery and background refresh keep only the session inventory and usage history on disk. Use `shiftdeck inspect ID` in an SSH shell to see activity, or add `--messages` for recent transcript text.
 
 ## Run agents on a headless Mac
 
@@ -75,15 +83,15 @@ The launch agent checks whether a refresh is due every 15 minutes. It runs in th
 
 If `~/Applications/Claude (Account 2).app` exists, Shiftdeck uses that launcher for the secondary Claude account. You can also select an app under **Accounts → Edit → Choose app…**. The launcher opens its own Code tab, where you select the workspace and paste the copied prompt.
 
-For independent quota polling and SSH runs, use **Accounts → Claude · Secondary → Edit → Sign in via CLI** or set a separate configuration directory yourself. The built-in secondary directory is `~/.config/shiftdeck/claude-secondary`. From an SSH login:
+For separate quota polling, Remote Control follow-ups, and SSH runs, open **Accounts → Claude · Secondary → Edit → Connect Claude Code…**. Choose the second account in the browser. If the browser defaults to your primary account, open the URL printed in Terminal in a private window. Return to Shiftdeck and choose **Check sign-in** to verify the account. Your existing desktop launcher remains its own signed-in profile. The built-in secondary directory is `~/.config/shiftdeck/claude-secondary`. From an SSH login:
 
 ```sh
-CLAUDE_CONFIG_DIR="$HOME/.config/shiftdeck/claude-secondary" claude auth login
+CLAUDE_CONFIG_DIR="$HOME/.config/shiftdeck/claude-secondary" claude auth login --claudeai
 ```
 
 Shiftdeck delegates launch and inference to vendor clients. Check the client’s active account, plan and overage settings before running a task. It stores usage history, preferences, and the session links you save in `~/Library/Application Support/Shiftdeck`. Provider credentials and handoff documents stay with their respective clients and files. Each Mac has its own store.
 
 - [Codex app server](https://learn.chatgpt.com/docs/app-server) and [desktop deep links](https://learn.chatgpt.com/docs/reference/commands#deep-links)
-- [Claude Code command-line reference](https://code.claude.com/docs/en/cli-reference), [configuration profiles](https://code.claude.com/docs/en/settings), and [desktop deep links](https://support.claude.com/en/articles/14729294-open-claude-desktop-with-a-link)
+- [Claude Code command-line reference](https://code.claude.com/docs/en/cli-reference), [configuration profiles](https://code.claude.com/docs/en/settings), and [desktop deep links](https://support.claude.com/en/articles/14729294-open-claude-desktop-with-a-link), and [sending Cloud and Remote Control follow-ups](https://code.claude.com/docs/en/claude-code-on-the-web#send-follow-ups-from-the-cli)
 - [Antigravity quota command](https://antigravity.google/docs/cli/commands/usage/) and [desktop features](https://antigravity.google/docs/features/?app=antigravity)
 - [Muse Code documentation](https://dev.meta.ai/docs/muse-code) and [Grok Build](https://x.ai/build)

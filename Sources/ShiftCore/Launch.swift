@@ -104,19 +104,35 @@ public enum Launch {
             try await Task.detached {
                 _ = try Commands.run(binary, ["--desktop", "--resume", reference], account: account, directory: directory)
             }.value
-        case (.antigravity, _):
+        case (.antigravity, true):
+            guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.antigravity") else {
+                throw DeckError("Antigravity Desktop is unavailable.")
+            }
+            _ = try await NSWorkspace.shared.openApplication(at: app, configuration: .init())
+        case (.antigravity, false):
             try terminal(account, arguments: ["--conversation", reference], path: workspace(handoff))
         case (.claude, false), (.grok, _):
             try terminal(account, arguments: ["--resume", reference], path: workspace(handoff))
         case (.codex, false), (.muse, _):
-            let verb = account.provider == .muse && handoff.directory.isEmpty ? "attach" : "resume"
+            let verb = account.provider == .muse && handoff.attachInTerminal == true ? "attach" : "resume"
             try terminal(account, arguments: [verb, reference], path: workspace(handoff))
         }
     }
 
     @MainActor
-    public static func signIn(_ account: Account) throws {
-        let arguments = account.provider == .claude ? ["auth", "login"] : (account.provider == .antigravity ? [] : ["login"])
+    public static func signIn(_ account: Account, email: String? = nil) throws {
+        var arguments = ["login"]
+        if account.provider == .claude {
+            if account.id == "claude-b" {
+                guard let profile = Commands.profile(account), profile.hasPrefix("/"),
+                      URL(fileURLWithPath: profile).standardizedFileURL.resolvingSymlinksInPath()
+                        != URL.homeDirectory.appending(path: ".claude").standardizedFileURL.resolvingSymlinksInPath() else {
+                    throw DeckError("Set a separate absolute Claude Code directory before signing in.")
+                }
+            }
+            arguments = ["auth", "login", "--claudeai"]
+            if let email, !email.isEmpty { arguments += ["--email=\(email)"] }
+        }
         try terminal(account, arguments: arguments, path: FileManager.default.homeDirectoryForCurrentUser.path)
     }
 

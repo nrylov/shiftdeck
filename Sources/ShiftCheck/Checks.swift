@@ -14,7 +14,9 @@ struct ShiftCoreTests {
         try checks.testStoreKeepsBookmarksAndManualUpdates()
         try checks.testSecondaryClaudeLauncher()
         try checks.testDesktopSessionMetadataAndWorkspaceHandoff()
-        print("9 Shiftdeck checks passed.")
+        try checks.testSessionActivityAndReplyTargets()
+        try checks.testAntigravityDesktopDatabase()
+        print("11 Shiftdeck checks passed.")
     }
 
     func check(_ condition: @autoclosure () -> Bool, line: UInt = #line) {
@@ -132,6 +134,55 @@ struct ShiftCoreTests {
         let agy = Sessions.antigravityRows("00000000-0000-4000-8000-000000000001   81.3 MB  2026-11-20 14:30  idle  Queue work",
                                            account: Deck().accounts[3])
         equal(agy.first?.title, "Queue work")
+    }
+
+    func testSessionActivityAndReplyTargets() throws {
+        let claudeRow = try unwrap(Usage.json(#"{"type":"assistant","uuid":"sample","message":{"content":[{"type":"thinking","thinking":"hidden"},{"type":"text","text":"Visible answer"}]}}"#))
+        let activity = ActivityReader.parseClaude([claudeRow])
+        equal(activity.messages.first?.text, "Visible answer")
+        equal(ActivityReader.claudeRemoteID("https://claude.ai/code/cse_000000000000000000000000"), "cse_000000000000000000000000")
+        check(ActivityReader.claudeRemoteID("https://example.com/code/cse_000000000000000000000000") == nil)
+        check(ActivityReader.claudeRemoteID("local_00000000-0000-4000-8000-000000000001") == nil)
+
+        let scratch = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+        let binary = scratch.appending(path: "claude-fixture")
+        let log = scratch.appending(path: "received")
+        let remote = "cse_000000000000000000000000"
+        let script = """
+        #!/bin/sh
+        [ "$1" = '-p' ] && [ "$2" = '--cloud' ] && [ "$3" = '\(remote)' ] || exit 4
+        /bin/cat > '\(log.path)'
+        /usr/bin/printf '%s\n' '{"ok":true,"session_id":"\(remote)"}'
+        """
+        try Data(script.utf8).write(to: binary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+        var account = Deck().accounts[1]
+        account.binary = binary.path
+        var session = Handoff(account: account, role: .implementer, title: "Fixture", directory: "", desktop: true)
+        session.sessionID = "https://claude.ai/code/\(remote)"
+        let reader = try ActivityReader.connect(session)
+        try reader.send("Continue the test.")
+        equal(try String(contentsOf: log, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), "Continue the test.")
+    }
+
+    func testAntigravityDesktopDatabase() throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let folder = home.appending(path: ".gemini/antigravity")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: "conversation_summaries.db")
+        let sql = """
+        PRAGMA journal_mode=WAL;
+        CREATE TABLE conversation_summaries(conversation_id,title,preview,workspace_uris,last_modified_time,parent_conversation_id,step_count,source);
+        INSERT INTO conversation_summaries VALUES('00000000-0000-4000-8000-000000000001','Desktop chat','','["file:///tmp/project"]','2026-12-16T03:10:18Z','',4,'');
+        """
+        _ = try Commands.run("/usr/bin/sqlite3", [file.path, sql], account: Deck().accounts[3], timeout: 5)
+        let sessions = try Sessions.antigravity(Deck().accounts[3], home: home)
+        equal(sessions.first?.title, "Desktop chat")
+        equal(sessions.first?.directory, "/tmp/project")
+        check(sessions.first?.desktop == true)
     }
 
     func testStoreKeepsBookmarksAndManualUpdates() throws {

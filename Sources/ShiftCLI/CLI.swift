@@ -10,6 +10,7 @@ Usage
   shiftdeck refresh [--if-due]  Poll installed subscription CLIs
   shiftdeck pin TITLE URL       Save a provider session link
   shiftdeck sessions [--scan]   List recent sessions and saved links
+  shiftdeck inspect ID [--messages]   Inspect a locally discovered session
   shiftdeck cutoff ID PERCENT    Update a subscription cutoff
   shiftdeck usage ID PERCENT [LABEL] [RESET-ISO8601]
   shiftdeck run --title TITLE --task FILE [options]
@@ -73,6 +74,32 @@ struct CLI {
             }
             for (account, error) in (deck.sessionErrors ?? [:]).sorted(by: { $0.key < $1.key }) {
                 FileHandle.standardError.write(Data("\(clean(account)): \(clean(error))\n".utf8))
+            }
+        case "inspect":
+            guard arguments.count >= 2 else { throw DeckError("Usage: shiftdeck inspect ID [--messages]") }
+            let deck = try store.read()
+            let term = arguments[1]
+            let local = Sessions.sorted(deck.recentSessions?.values.flatMap { $0 } ?? []).filter {
+                $0.id == term || $0.reference == term || URL(string: $0.reference)?.lastPathComponent == term
+                    || $0.title.caseInsensitiveCompare(term) == .orderedSame
+            }
+            let handoff: Handoff
+            if local.count == 1, let item = local.first,
+               let account = deck.accounts.first(where: { $0.id == item.accountID }) {
+                handoff = item.handoff(for: account)
+            } else if let item = deck.handoffs.first(where: { $0.sessionID == term || $0.id.uuidString == term }) {
+                handoff = item
+            } else {
+                throw DeckError("Choose a unique session ID or exact title from shiftdeck sessions --scan.")
+            }
+            let reader = try ActivityReader.connect(handoff)
+            let activity = try reader.read()
+            print("\(clean(handoff.title)) · \(clean(activity.status))")
+            for row in activity.work.prefix(20) {
+                print("  \(clean(row.kind)) · \(clean(row.state)) · \(clean(row.title))")
+            }
+            if arguments.contains("--messages") {
+                for item in activity.messages { print("\n\(clean(item.author))\n\(item.text.split(separator: "\n", omittingEmptySubsequences: false).map { clean(String($0)) }.joined(separator: "\n"))") }
             }
         case "cutoff":
             guard arguments.count == 3, let stop = Int(arguments[2]), (1...100).contains(stop) else {

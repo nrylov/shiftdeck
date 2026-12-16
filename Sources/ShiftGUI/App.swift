@@ -125,6 +125,7 @@ struct DashboardView: View {
     @State private var editing: Account?
     @State private var manual: Account?
     @State private var reference: Handoff?
+    @State private var inspection: Handoff?
     @State private var sessionSearch = ""
     @State private var sessionAccount = ""
 
@@ -173,6 +174,7 @@ struct DashboardView: View {
         .sheet(item: $editing) { AccountForm(model: model, account: $0) }
         .sheet(item: $manual) { ReadingForm(model: model, account: $0) }
         .sheet(item: $reference) { SessionReferenceForm(model: model, session: $0) }
+        .sheet(item: $inspection) { SessionInspector(session: $0, demo: model.demo) }
         .alert("Shiftdeck", isPresented: Binding(get: { model.problem != nil }, set: { if !$0 { model.problem = nil } })) {
             Button("OK") { model.problem = nil }
         } message: { Text(model.problem ?? "") }
@@ -335,6 +337,9 @@ struct DashboardView: View {
                     .font(.caption).foregroundStyle(muted).lineLimit(1).truncationMode(.middle)
             }
             Spacer()
+            if !session.sessionID.isEmpty {
+                Button("Inspect") { inspection = session }
+            }
             let profileOnly = session.sessionID.hasPrefix("claude://") && Launch.desktopApplication(for: session.account) != nil
             Button(session.sessionID.isEmpty ? "Add link or ID" : profileOnly ? "Open profile" : "Open") {
                 if session.sessionID.isEmpty { reference = session } else { model.reopen(session) }

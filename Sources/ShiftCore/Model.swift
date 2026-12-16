@@ -82,6 +82,7 @@ public struct Handoff: Codable, Identifiable, Sendable {
     public var directory: String
     public var desktop: Bool
     public var sessionID: String = ""
+    public var attachInTerminal: Bool?
 
     public init(account: Account, role: Role, title: String, directory: String, desktop: Bool) {
         self.account = account

@@ -37,6 +37,29 @@ public enum Commands {
         return values
     }
 
+    static func rpc(_ account: Account, arguments: [String], method: String,
+                    params: [String: Any], timeout: Double = 12) throws -> [String: Any] {
+        let requests: [[String: Any]] = [
+            ["id": 1, "method": "initialize", "params": ["clientInfo": ["name": "shiftdeck", "version": "0.3.0"]]],
+            ["method": "initialized"],
+            ["id": 2, "method": method, "params": params]
+        ].map { request in
+            var request = request
+            if account.provider == .muse { request["jsonrpc"] = "2.0" }
+            return request
+        }
+        let input = try requests.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }
+            .joined(separator: "\n") + "\n"
+        let output = try run(try binary(account), arguments, account: account, input: input, timeout: timeout) {
+            $0.split(whereSeparator: \.isNewline).contains { Usage.json(String($0))?["id"] as? Int == 2 }
+        }
+        guard let reply = output.split(whereSeparator: \.isNewline).compactMap({ Usage.json(String($0)) })
+            .first(where: { $0["id"] as? Int == 2 }), let result = reply["result"] as? [String: Any] else {
+            throw DeckError("\(account.provider.name) didn’t return \(method) for this session.")
+        }
+        return result
+    }
+
     static func run(_ binary: String, _ arguments: [String], account: Account, input: String = "",
                     directory: URL? = nil, timeout: Double = 25, acceptOutputOnError: Bool = false,
                     finished: ((String) -> Bool)? = nil) throws -> String {
