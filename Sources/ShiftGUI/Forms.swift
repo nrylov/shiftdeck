@@ -33,6 +33,8 @@ struct Compose: View {
     @State private var task = ""
     @State private var notes = ""
     @State private var notesFile: URL?
+    @State private var browsingNotes = false
+    @State private var desktopApp: String?
     @State private var showHandoff = false
     @State private var choice = ""
     @State private var forceSwitch = false
@@ -80,7 +82,7 @@ struct Compose: View {
         guard let account else { return false }
         return !inTurnspan && account.provider.desktop && surface != "terminal"
             && (surface == "desktop" || (!options.isConfigured
-                && (account.configDirectory.isEmpty || Launch.desktopApplication(for: account) != nil)))
+                && (account.configDirectory.isEmpty || desktopApp != nil)))
     }
 
     var body: some View {
@@ -114,6 +116,7 @@ struct Compose: View {
                         copy("Write a concise Markdown handoff covering these sections. Include exact file paths, decisions, verification results, and the first pending step.\n\n" + Continuation.template)
                     }
                     Button("Load Markdown…") {
+                        if model.remote != nil { browsingNotes = true; return }
                         let picker = NSOpenPanel()
                         picker.allowedContentTypes = [.plainText, UTType(filenameExtension: "md") ?? .plainText]
                         if picker.runModal() == .OK, let url = picker.url {
@@ -146,7 +149,7 @@ struct Compose: View {
                 }.fixedSize()
             }
             if let account {
-                AgentModelPicker(account: account, demo: model.demo, modelID: $modelID, effort: $effort)
+                AgentModelPicker(account: account, demo: model.demo, host: model.host, modelID: $modelID, effort: $effort)
                     .id(account.id)
             }
             if let account {
@@ -178,8 +181,24 @@ struct Compose: View {
                 folder = queuedTask.project.path
                 role = queuedTask.role
             }
-            findNotes()
-        }.onChange(of: folder) { _, _ in findNotes() }
+        }
+        .task(id: folder) { await findNotes() }
+        .task(id: account?.id) {
+            desktopApp = nil
+            if let account {
+                desktopApp = try? await model.host.call(.desktopApp(account), as: String?.self)
+            }
+        }
+        .sheet(isPresented: $browsingNotes) {
+            HostFilePicker(host: model.host, hostName: model.hostName, initialPath: folder, mode: .markdown) { path in
+                Task {
+                    do {
+                        notes = try await model.host.call(.readNotes(path))
+                        notesFile = URL(fileURLWithPath: path)
+                    } catch { self.error = error.localizedDescription }
+                }
+            }
+        }
             .onChange(of: role) { _, newRole in
             choice = ""
             if newRole == .reviewer && queuedTask == nil { author = prior?.account.provider ?? model.deck.route(.implementer)?.account.provider }
@@ -197,11 +216,11 @@ struct Compose: View {
             .onChange(of: forceSwitch) { _, _ in choice = "" }
     }
 
-    private func findNotes() {
-        guard prior != nil, notes.isEmpty, let source = Continuation.workspaceHandoff(in: folder),
-              let content = try? Continuation.readNotes(at: source) else { return }
-        notes = content
-        notesFile = source
+    private func findNotes() async {
+        guard prior != nil, notes.isEmpty else { return }
+        if let content = try? await model.host.call(.handoff(folder), as: String?.self), !Task.isCancelled && notes.isEmpty {
+            notes = content
+        }
     }
 
     private func detail(_ account: Account) -> String {
@@ -211,12 +230,15 @@ struct Compose: View {
         } else if desktop {
             notes.append("Confirm the signed-in account in the provider app.")
             if options.isConfigured { notes.append("Set the requested model and effort in the desktop composer before sending.") }
-            if let app = Launch.desktopApplication(for: account) {
-                notes.append("Opens \(app.deletingPathExtension().lastPathComponent). Select the workspace in its Code tab.")
+            if let desktopApp {
+                notes.append("Opens \(URL(fileURLWithPath: desktopApp).deletingPathExtension().lastPathComponent). Select the workspace in its Code tab.")
             } else if account.provider == .antigravity {
                 notes.append("Select the workspace in Antigravity.")
             }
-            if usesClipboard(account) { notes.append("The prompt will be copied for you to paste.") }
+            if usesClipboard(account) {
+                notes.append(model.remote == nil ? "The prompt will be copied for you to paste."
+                    : "The prompt will be copied to the host’s clipboard.")
+            }
         } else if options.isConfigured {
             notes.append("Terminal applies the selected model and effort.")
         } else if !account.provider.desktop && surface == "desktop" {
@@ -226,7 +248,7 @@ struct Compose: View {
     }
 
     private func usesClipboard(_ account: Account) -> Bool {
-        desktop && (Launch.desktopApplication(for: account) != nil || prompt.utf8.count > 7_000)
+        desktop && (desktopApp != nil || prompt.utf8.count > 7_000)
     }
 
     private func copy(_ text: String) {
@@ -245,7 +267,7 @@ struct Compose: View {
             var opened = false
             do {
                 if let queuedTask {
-                    try model.write { try $0.claim(queuedTask.id, accountID: account.id, role: role) }
+                    try await model.write { try $0.claim(queuedTask.id, accountID: account.id, role: role) }
                     claimed = true
                 }
                 let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -254,10 +276,8 @@ struct Compose: View {
                 let sessionName = name.isEmpty ? (firstWords.isEmpty ? "Untitled session" : firstWords) : name
                 let session: Handoff
                 if inTurnspan {
-                    let path = (folder as NSString).expandingTildeInPath
-                    var isDirectory: ObjCBool = false
-                    guard path.hasPrefix("/"), FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
-                          isDirectory.boolValue else { throw DeckError("Choose an existing workspace folder.") }
+                    let project: WorkspaceProject = try await model.host.call(.project(folder))
+                    let path = project.path
                     _ = try options.arguments(for: account.provider, prompt: prompt)
                     var record = Handoff(account: account, role: role, title: sessionName, directory: path, desktop: false)
                     record.options = options
@@ -271,14 +291,13 @@ struct Compose: View {
                         session = try await model.newProvider(record, draft: draft)
                     }
                 } else {
-                    session = try await Launch.start(account: account, role: role,
-                        title: sessionName,
-                        prompt: prompt, directory: folder, desktop: desktop, pasteManually: clipboard, options: options)
+                    session = try await model.host.call(.launch(account, role, title: sessionName, prompt: prompt,
+                        directory: folder, desktop: desktop, pasteManually: clipboard, options: options))
                 }
                 opened = true
-                if clipboard { copy("Role: \(role.rawValue)\n\n" + prompt) }
-                try model.write { deck in
-                    deck.remember(folder)
+                if clipboard && model.remote == nil { copy("Role: \(role.rawValue)\n\n" + prompt) }
+                try await model.write { deck in
+                    deck.remember(session.directory)
                     deck.handoffs.append(session)
                     if let queuedTask {
                         deck.updateTask(queuedTask.id) {
@@ -313,6 +332,8 @@ struct AccountForm: View {
     @State private var signIn: ClaudeConnection?
     @State private var emailHint = ""
     @State private var checking = false
+    @State private var browsingApp = false
+    @State private var desktopApp: String?
 
     var body: some View {
         SheetFrame(title: account.provider.name, subtitle: "Configure this subscription profile.") {
@@ -323,10 +344,11 @@ struct AccountForm: View {
                 TextField("Claude config directory (default if empty)", text: $account.configDirectory)
                     .textFieldStyle(.roundedBorder)
                 HStack {
-                    TextField(Launch.desktopApplication(for: account)?.path ?? "Desktop app path (optional)",
+                    TextField(desktopApp ?? "Desktop app path (optional)",
                               text: Binding(get: { account.desktopAppPath ?? "" }, set: { account.desktopAppPath = $0 }))
                         .textFieldStyle(.roundedBorder)
                     Button("Choose app…") {
+                        if model.remote != nil { browsingApp = true; return }
                         let picker = NSOpenPanel()
                         picker.allowedContentTypes = [.applicationBundle]
                         if picker.runModal() == .OK { account.desktopAppPath = picker.url?.path }
@@ -334,8 +356,8 @@ struct AccountForm: View {
                 }
                 TextField("Desktop data directory (optional)", text: Binding(get: { account.desktopDataDirectory ?? "" },
                           set: { account.desktopDataDirectory = $0 })).textFieldStyle(.roundedBorder)
-                if let app = Launch.desktopApplication(for: account) {
-                    Text("Desktop handoffs open \(app.deletingPathExtension().lastPathComponent). CLI usage uses the config directory above.")
+                if let desktopApp {
+                    Text("Desktop handoffs open \(URL(fileURLWithPath: desktopApp).deletingPathExtension().lastPathComponent). CLI usage uses the config directory above.")
                         .font(.caption).foregroundStyle(muted)
                 }
             }
@@ -376,42 +398,25 @@ struct AccountForm: View {
                 Button(account.provider == .claude ? "Connect Claude Code…" : "Sign in via CLI") {
                     Task {
                         do {
-                            try await Launch.signIn(account, email: emailHint.trimmingCharacters(in: .whitespacesAndNewlines))
+                            try await model.host.perform(.signIn(account, email: emailHint.trimmingCharacters(in: .whitespacesAndNewlines)))
                             error = nil
                         } catch { self.error = error.localizedDescription }
                     }
                 }.disabled(model.demo)
-                Button("Save") {
-                    model.save { deck in
-                        if account.provider == .claude {
-                            if let appPath = account.desktopAppPath, !appPath.isEmpty {
-                                let path = (appPath as NSString).expandingTildeInPath
-                                guard path.hasPrefix("/"), path.hasSuffix(".app"),
-                                      let bundle = Bundle(path: path), bundle.executableURL != nil else {
-                                    throw DeckError("Choose an installed macOS application bundle.")
-                                }
-                            }
-                            let path = normalizedProfile(account)
-                            if deck.accounts.contains(where: { $0.id != account.id && $0.provider == .claude && normalizedProfile($0) == path }) {
-                                throw DeckError("Give each Claude account a different configuration directory.")
-                            }
-                        }
-                        if let index = deck.accounts.firstIndex(where: { $0.id == account.id }) {
-                            let old = deck.accounts[index]
-                            if old.binary != account.binary || old.configDirectory != account.configDirectory {
-                                deck.history[account.id] = nil
-                                deck.errors[account.id] = nil
-                                deck.lastRefresh = nil
-                            }
-                            deck.accounts[index] = account
-                        }
-                    }
-                    if model.problem == nil { dismiss() }
+                Button("Save") { Task { await saveAccount() }
                 }.buttonStyle(.borderedProminent).tint(mint)
                     .disabled(account.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
+        .task(id: account.desktopAppPath) {
+            desktopApp = try? await model.host.call(.desktopApp(account), as: String?.self)
+        }
         .task { await checkConnection() }
+        .sheet(isPresented: $browsingApp) {
+            HostFilePicker(host: model.host, hostName: model.hostName, initialPath: "/Applications", mode: .application) {
+                account.desktopAppPath = $0
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await checkConnection() }
         }
@@ -424,16 +429,43 @@ struct AccountForm: View {
         let current = account
         let primary = current.id == "claude-b" ? model.deck.accounts.first(where: { $0.id == "claude-a" }) : nil
         do {
-            let result = try await Task.detached { try ClaudeConnection.check(current, primary: primary) }.value
+            let result = try await model.host.call(.claudeStatus(current, primary: primary), as: ClaudeConnection.self)
             if current.configDirectory == account.configDirectory { signIn = result }
         } catch {
             self.error = error.localizedDescription
         }
     }
 
-    private func normalizedProfile(_ account: Account) -> String {
-        let path = account.configDirectory.isEmpty ? "~/.claude" : account.configDirectory
-        return URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL.resolvingSymlinksInPath().path
+    private func saveAccount() async {
+        let edited = account
+        do {
+            var profile: String?
+            var otherProfiles: [String: String] = [:]
+            if edited.provider == .claude {
+                if let app = edited.desktopAppPath, !app.isEmpty {
+                    let valid: Bool = try await model.host.call(.validApp(app))
+                    guard valid else { throw DeckError("Choose an installed macOS application bundle.") }
+                }
+                profile = try await model.host.call(.profile(edited))
+                for peer in model.deck.accounts where peer.provider == .claude && peer.id != edited.id {
+                    otherProfiles[peer.id] = try await model.host.call(.profile(peer))
+                }
+            }
+            try await model.write { deck in
+                if let profile, otherProfiles.values.contains(profile) {
+                    throw DeckError("Give each Claude account a different configuration directory.")
+                }
+                guard let index = deck.accounts.firstIndex(where: { $0.id == edited.id }) else { return }
+                let old = deck.accounts[index]
+                if old.binary != edited.binary || old.configDirectory != edited.configDirectory {
+                    deck.history[edited.id] = nil
+                    deck.errors[edited.id] = nil
+                    deck.lastRefresh = nil
+                }
+                deck.accounts[index] = edited
+            }
+            dismiss()
+        } catch { self.error = error.localizedDescription }
     }
 }
 

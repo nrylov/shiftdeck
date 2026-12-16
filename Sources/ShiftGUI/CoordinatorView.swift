@@ -169,7 +169,7 @@ struct DispatchForm: View {
                 var claimed = false
                 var opened = false
                 do {
-                    try model.write { deck in
+                    try await model.write { deck in
                         guard deck.dispatchCandidates(project: project).contains(where: { $0.id == task.id }),
                               deck.taskAssignments()[task.id]?.account.id == job.account.id else {
                             throw DeckError("Readiness or assignment changed. Review the current queue.")
@@ -177,11 +177,11 @@ struct DispatchForm: View {
                         try deck.claim(task.id, accountID: job.account.id)
                     }
                     claimed = true
-                    let session = try await Launch.start(account: job.account, role: task.role, title: task.title,
-                                                         prompt: task.prompt, directory: task.project.path, desktop: false)
+                    let session: Handoff = try await model.host.call(.launch(job.account, task.role, title: task.title,
+                        prompt: task.prompt, directory: task.project.path, desktop: false, pasteManually: false, options: .init()))
                     opened = true
                     completed += 1
-                    try model.write { deck in
+                    try await model.write { deck in
                         deck.handoffs.append(session)
                         deck.updateTask(task.id) { $0.phase = .opened; $0.launchedSession = session.id }
                     }
@@ -207,6 +207,7 @@ struct TaskDraftForm: View {
     @State private var goal = ""
     @State private var role: Role = .implementer
     @State private var dependencies: Set<UUID> = []
+    @State private var resolvedProject: WorkspaceProject?
     @State private var proposal: [DevelopmentTask] = []
     @State private var generating = false
     @State private var problem: String?
@@ -221,7 +222,7 @@ struct TaskDraftForm: View {
                 Picker("Role", selection: $role) {
                     ForEach(Role.allCases) { Text($0.rawValue).tag($0) }
                 }.fixedSize()
-                let candidates = (model.deck.developmentTasks ?? []).filter { $0.project.path == WorkspaceProject(path: path)?.path }
+                let candidates = (model.deck.developmentTasks ?? []).filter { $0.project.path == resolvedProject?.path }
                 if !candidates.isEmpty {
                     Menu(dependencies.isEmpty ? "Dependencies" : "\(dependencies.count) dependencies") {
                         ForEach(candidates) { task in
@@ -281,16 +282,17 @@ struct TaskDraftForm: View {
                             || $0.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
                 }
             }
-        }.onChange(of: path) { _, _ in dependencies = [] }
+        }
+        .onChange(of: path) { _, _ in dependencies = []; resolvedProject = nil }
+        .task(id: path) {
+            guard !path.isEmpty else { return }
+            let folder = try? await project()
+            if !Task.isCancelled { resolvedProject = folder }
+        }
     }
 
-    private func project() throws -> WorkspaceProject {
-        guard let project = WorkspaceProject(path: path) else { throw DeckError("Choose a project folder.") }
-        var directory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: project.path, isDirectory: &directory), directory.boolValue else {
-            throw DeckError("Choose an existing project folder on this host.")
-        }
-        return project
+    private func project() async throws -> WorkspaceProject {
+        try await model.host.call(.project(path))
     }
 
     private func generate() {
@@ -299,27 +301,37 @@ struct TaskDraftForm: View {
         problem = nil
         Task {
             defer { generating = false }
-            do { proposal = try await DevelopmentPlanner.propose(goal: goal, project: project(), configuration: configuration) }
+            do {
+                let folder = try await project()
+                proposal = try await model.host.call(.plan(goal: goal, project: folder, configuration: configuration))
+            }
             catch { problem = error.localizedDescription }
         }
     }
 
     private func saveSingle() {
-        do {
-            let project = try project()
-            save([DevelopmentTask(title: title, prompt: goal, project: project, role: role, prerequisites: Array(dependencies))])
-        } catch { problem = error.localizedDescription }
+        Task {
+            do {
+                let project = try await project()
+                await saveTasks([DevelopmentTask(title: title, prompt: goal, project: project, role: role, prerequisites: Array(dependencies))])
+            } catch { problem = error.localizedDescription }
+        }
     }
 
     private func save(_ tasks: [DevelopmentTask]) {
+        Task { await saveTasks(tasks) }
+    }
+
+    private func saveTasks(_ tasks: [DevelopmentTask]) async {
         do {
-            try model.write { deck in
+            try await model.write { deck in
                 for item in tasks { deck.remember(item.project.path) }
                 deck.developmentTasks = (deck.developmentTasks ?? []) + tasks
             }
             dismiss()
         } catch { problem = error.localizedDescription }
     }
+
 }
 
 struct PlannerSettingsForm: View {
@@ -375,11 +387,11 @@ struct PlannerSettingsForm: View {
             if let problem { Text(problem).font(.caption).foregroundStyle(.orange) }
             HStack {
                 if hasKey {
-                    Button("Remove saved key") { remove() }.disabled(model.demo || checking)
+                    Button("Remove saved key") { Task { await remove() } }.disabled(model.demo || checking)
                 }
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
-                Button("Save") { save() }
+                Button("Save") { Task { await save() } }
                     .buttonStyle(DeckPrimaryButton()).disabled(model.demo || checking || configuration.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
@@ -389,7 +401,7 @@ struct PlannerSettingsForm: View {
             checking = true
             defer { if configuration.provider == selected && !Task.isCancelled { checking = false } }
             do {
-                let found = try await Task.detached { try PlannerKeychain.read(selected) != nil }.value
+                let found = try await model.host.call(.plannerHasKey(selected), as: Bool.self)
                 if configuration.provider == selected && !Task.isCancelled { hasKey = found }
             } catch {
                 if configuration.provider == selected && !Task.isCancelled { problem = error.localizedDescription }
@@ -423,19 +435,19 @@ struct PlannerSettingsForm: View {
         }
     }
 
-    private func save() {
+    private func save() async {
         do {
             let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { try PlannerKeychain.write(trimmed, provider: configuration.provider) }
+            if !trimmed.isEmpty { try await model.host.perform(.plannerSetKey(configuration.provider, trimmed)) }
             configuration.model = configuration.model.trimmingCharacters(in: .whitespacesAndNewlines)
-            try model.write { $0.plannerConfiguration = configuration }
+            try await model.write { $0.plannerConfiguration = configuration }
             dismiss()
         } catch { problem = error.localizedDescription }
     }
 
-    private func remove() {
+    private func remove() async {
         do {
-            try PlannerKeychain.remove(configuration.provider)
+            try await model.host.perform(.plannerRemoveKey(configuration.provider))
             hasKey = false
         } catch { problem = error.localizedDescription }
     }

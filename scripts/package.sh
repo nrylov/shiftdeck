@@ -21,9 +21,11 @@ swift build "${options[@]}" --product TurnspanGUI
 swift build "${options[@]}" --product turnspan
 binaries=$(swift build "${options[@]}" --show-bin-path)
 app="$destination/Turnspan.app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers"
 install -m 755 "$binaries/TurnspanGUI" "$app/Contents/MacOS/Turnspan"
 install -m 755 "$binaries/turnspan" "$destination/turnspan"
+install -m 755 "$binaries/turnspan" "$app/Contents/Helpers/turnspan"
+codesign --force --sign - "$app/Contents/Helpers/turnspan"
 resources="$app/Contents/Resources"
 icon_build=$(mktemp -d)
 trap 'rm -r "$icon_build"' EXIT
@@ -53,8 +55,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>io.github.nrylov.shiftdeck</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.7.0</string>
-    <key>CFBundleVersion</key><string>11</string>
+    <key>CFBundleShortVersionString</key><string>0.8.0</string>
+    <key>CFBundleVersion</key><string>12</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

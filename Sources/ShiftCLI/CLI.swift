@@ -47,6 +47,8 @@ struct CLI {
         let demo = arguments.contains("--demo")
         switch arguments.first {
         case "--help", "-h", "help": print(help)
+        case HostCommand.request.rawValue: try await HostAccess.serveRequest()
+        case HostCommand.provider.rawValue: try HostAccess.serveProvider()
         case "status":
             print(render(demo ? .demo() : try store.read(), color: false, demo: demo))
         case "refresh":

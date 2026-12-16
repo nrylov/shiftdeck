@@ -50,10 +50,10 @@ struct MuseSessionView: View {
                         do {
                             var session = conversation.session
                             session.attachInTerminal = conversation.connected || session.attachInTerminal == true
-                            try await Launch.reopen(session)
+                            try await conversation.host.perform(.reopen(session))
                         } catch { conversation.error = error.localizedDescription }
                     }
-                } label: { Label("Open in Terminal", systemImage: "terminal") }.disabled(demo)
+                } label: { Label(conversation.host.remote == nil ? "Open in Terminal" : "Open on host", systemImage: "terminal") }.disabled(demo)
             }
             Button { showActivity.toggle() } label: { Label("Activity", systemImage: "sidebar.right") }
         }.padding(16)
@@ -120,7 +120,7 @@ struct MuseSessionView: View {
                         }
                     }.disabled(conversation.turnID != nil).task {
                         let account = conversation.session.account
-                        if let models = try? await Task.detached(operation: { try AgentModel.available(for: account) }).value {
+                        if let models = try? await conversation.host.call(.models(account), as: [AgentModel].self) {
                             providerModels = models
                         }
                     }

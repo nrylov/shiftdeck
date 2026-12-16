@@ -10,11 +10,11 @@ public final class MuseClient {
         set { rpc.onDisconnect = newValue }
     }
 
-    public init(account: Account, sessionID: String) throws {
+    public init(account: Account, sessionID: String, remote: SSHHost? = nil) throws {
         guard account.provider == .muse, UUID(uuidString: sessionID) != nil else {
             throw DeckError("Choose an existing Muse session ID.")
         }
-        rpc = try ProviderRPC(account: account, arguments: ["attach", "--stdio", sessionID])
+        rpc = try ProviderRPC(account: account, arguments: ["attach", "--stdio", sessionID], remote: remote)
         rpc.onEvent = { [weak self] in self?.onEvent?($0, $1) }
         rpc.onRequest = { [weak self] method, params, id in
             guard let self else { return }
@@ -30,7 +30,7 @@ public final class MuseClient {
 
     public func initialize() async throws {
         _ = try await rpc.request("initialize", [
-            "clientInfo": ["name": "turnspan", "version": "0.7.0"],
+            "clientInfo": ["name": "turnspan", "version": "0.8.0"],
             "capabilities": ["userInputDialogs": true]
         ])
         try rpc.notify("initialized")

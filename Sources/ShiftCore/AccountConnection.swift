@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ClaudeConnection: Sendable {
+public struct ClaudeConnection: Codable, Sendable {
     public let signedIn: Bool
     public let accountEmail: String?
     public let plan: String?

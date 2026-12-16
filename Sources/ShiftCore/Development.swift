@@ -55,7 +55,7 @@ public struct SessionOptions: Codable, Equatable, Sendable {
     }
 }
 
-public struct AgentModel: Identifiable, Equatable, Sendable {
+public struct AgentModel: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
 

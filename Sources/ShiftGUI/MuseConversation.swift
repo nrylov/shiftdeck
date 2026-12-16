@@ -115,11 +115,13 @@ final class MuseConversation: ObservableObject, Identifiable {
     @Published private(set) var working = false
 
     private let sessionID: String
+    let host: HostAccess
     private var historySource: ActivityReader?
     private var sidebarTask: Task<Void, Never>?
     private let commandsWithOutput = Set(["toolCall", "userShell", "backgroundTerminalCompletion"])
 
-    init(session: Handoff, draft: String = "") {
+    init(session: Handoff, draft: String = "", host: HostAccess = HostAccess()) {
+        self.host = host
         self.session = session
         id = session.id
         self.draft = draft
@@ -132,12 +134,19 @@ final class MuseConversation: ObservableObject, Identifiable {
         let account = session.account
         let id = sessionID
         let saved = session
-        if let isLegacy = try? await Task.detached(operation: { try MuseClient.isTerminalOnly(account, sessionID: id) }).value,
+        if let isLegacy = try? await host.call(.museTerminalOnly(account, id: id), as: Bool.self),
            !connected && !connecting {
             terminalOnly = isLegacy
         }
         guard !connected && !connecting else { return }
         do {
+            if host.remote != nil {
+                let snapshot: HostActivity = try await host.call(.activity(saved))
+                guard !connected, !connecting else { return }
+                history = snapshot.activity.messages
+                status = terminalOnly ? "Running in Muse Terminal" : snapshot.activity.status
+                return
+            }
             if historySource == nil {
                 historySource = try await Task.detached { try ActivityReader.connect(saved) }.value
             }
@@ -159,14 +168,12 @@ final class MuseConversation: ObservableObject, Identifiable {
         let account = session.account
         let id = sessionID
         if !isNew {
-            terminalOnly = (try? await Task.detached {
-                try MuseClient.isTerminalOnly(account, sessionID: id)
-            }.value) == true
+            terminalOnly = (try? await host.call(.museTerminalOnly(account, id: id), as: Bool.self)) == true
         }
         if terminalOnly {
             throw DeckError("This Muse session is running in terminal-only mode. Exit it in Muse, then choose Resume here.")
         }
-        let connection = try MuseClient(account: account, sessionID: id)
+        let connection = try MuseClient(account: account, sessionID: id, remote: host.remote)
         client = connection
         connection.onEvent = { [weak self] method, params in self?.receive(method, params) }
         connection.onDisconnect = { [weak self, weak connection] in

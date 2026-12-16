@@ -1,13 +1,13 @@
 import Foundation
 
-public struct SessionMessage: Identifiable, Sendable {
+public struct SessionMessage: Codable, Identifiable, Sendable {
     public let id: String
     public let author: String
     public let text: String
     public let date: Date?
 }
 
-public struct SessionWork: Identifiable, Sendable {
+public struct SessionWork: Codable, Identifiable, Sendable {
     public let id: String
     public let title: String
     public let kind: String
@@ -15,7 +15,7 @@ public struct SessionWork: Identifiable, Sendable {
     public let updated: Date?
 }
 
-public struct SessionActivity: Sendable {
+public struct SessionActivity: Codable, Sendable {
     public var messages: [SessionMessage] = []
     public var work: [SessionWork] = []
     public var status = "Status unavailable"

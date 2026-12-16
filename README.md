@@ -16,6 +16,16 @@ open dist/Turnspan.app
 
 The release is ad hoc signed. You can also build and sign locally with the packaging script. To explore without provider sign-ins, run `open -n dist/Turnspan.app --args --demo` or `./dist/turnspan watch --demo`.
 
+## Connect to a Mac Studio
+
+Use the same Turnspan release on both Macs. Install `Turnspan.app` in Applications on the Studio, or put the release's `turnspan` executable in `~/.local/bin` there. The host helper is included in the app bundle. For a custom location, enter the absolute path to the executable under **Advanced**.
+
+1. On the Studio, use [macOS Remote Login](https://support.apple.com/guide/mac-help/allow-a-remote-computer-to-access-your-mac-mchlp1066/mac) for the user who is already signed into the provider apps.
+2. On the MacBook, confirm you can SSH into that account with a key. Verify the Studio’s host key when you first connect in Terminal. Turnspan uses the MacBook’s SSH configuration and known hosts.
+3. Open Turnspan on the MacBook. Click **This Mac** in the toolbar, enter your SSH alias or `user@macstudio.local`, then click **Connect**. The same screens now show the Studio’s accounts, workspace folders, sessions, and queue. Select **Use This Mac** to switch back.
+
+Prompts, provider commands, and updates to the dashboard run on the selected host. The Studio keeps its provider sign-ins and planner keys. Native provider windows and Terminal open on the host. In-app controls work for the same provider types as local mode. A turn running in a provider process attached to the SSH connection may end if the MacBook disconnects. An independently hosted provider session can be reopened when the connection returns.
+
 ## Start a development session
 
 Choose **New session** for a coding task in any project. Pick a recent project or add a folder, choose a subscription manually or use the recommended account, and enter a prompt. The account-specific **Model** dropdown includes the provider default, known or discovered models, and **Custom model…** for exact IDs. Model and effort selections apply directly when Turnspan starts the provider CLI. A desktop draft opens in the provider composer, where you can choose model and effort before sending. **Preferred** uses the CLI when you specify either setting so those choices are applied.

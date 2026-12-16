@@ -18,6 +18,7 @@ struct SessionInspector: View {
     private var session: Handoff { controls.session }
     @State private var showActivity = false
     @State private var reader: ActivityReader?
+    @State private var remoteCanReply = false
     @State private var activity = SessionActivity()
     @State private var connecting = true
     @State private var relaunch = 0
@@ -60,7 +61,7 @@ struct SessionInspector: View {
             Spacer()
             Button {
                 Task {
-                    do { try await Launch.reopen(session) }
+                    do { try await controls.host.perform(.reopen(session)) }
                     catch { problem = error.localizedDescription }
                 }
             } label: {
@@ -81,6 +82,7 @@ struct SessionInspector: View {
     }
 
     private var openLabel: String {
+        if controls.host.remote != nil { return "Open on host" }
         if session.account.provider == .claude && Launch.desktopApplication(for: session.account) != nil {
             return "Open profile"
         }
@@ -231,7 +233,7 @@ struct SessionInspector: View {
                     }
                 }
             } else if !connecting || controls.available {
-                if reader?.reply != nil {
+                if (reader?.reply != nil || remoteCanReply) {
                     HStack(alignment: .bottom, spacing: 10) {
                         draftEditor()
                         Button(sending ? "Sending…" : session.account.provider == .codex ? "Queue follow-up" : "Send follow-up") { send() }
@@ -253,7 +255,7 @@ struct SessionInspector: View {
                             }
                         }.disabled(controls.connecting).buttonStyle(DeckPrimaryButton())
                     }
-                } else if reader?.reply == nil {
+                } else if (reader?.reply == nil && !remoteCanReply) {
                     Text("Use \(openLabel) to send messages and review approvals for this session.")
                         .font(.caption).foregroundStyle(muted)
                 }
@@ -275,6 +277,17 @@ struct SessionInspector: View {
         problem = nil
         do {
             let session = self.session
+            if controls.host.remote != nil {
+                repeat {
+                    let remote: HostActivity = try await controls.host.call(.activity(session))
+                    guard !Task.isCancelled else { return }
+                    activity = remote.activity
+                    remoteCanReply = remote.canReply
+                    connecting = false
+                    try await Task.sleep(for: .seconds(7))
+                } while !Task.isCancelled
+                return
+            }
             let source = try await Task.detached { try ActivityReader.connect(session) }.value
             guard !Task.isCancelled else { return }
             reader = source
@@ -302,7 +315,7 @@ struct SessionInspector: View {
     }
 
     private func send() {
-        guard !sending, let reader else { return }
+        guard !sending else { return }
         let text = controls.draft
         sending = true
         problem = nil
@@ -310,7 +323,8 @@ struct SessionInspector: View {
         Task {
             defer { sending = false }
             do {
-                try await Task.detached { try reader.send(text) }.value
+                if let reader { try await Task.detached { try reader.send(text) }.value }
+                else { try await controls.host.perform(.reply(session, text: text)) }
                 if controls.draft == text { controls.draft = "" }
                 message = session.account.provider == .codex ? "Follow-up queued." : "Follow-up sent."
             } catch {

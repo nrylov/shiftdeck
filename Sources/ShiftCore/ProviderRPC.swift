@@ -22,13 +22,23 @@ public final class ProviderRPC {
 
     private let provider: Provider
 
-    public init(account: Account, arguments: [String], directory: String? = nil) throws {
+    public init(account: Account, arguments: [String], directory: String? = nil, remote: SSHHost? = nil) throws {
         provider = account.provider
         let (chunks, continuation) = AsyncStream.makeStream(of: Data.self)
-        process.executableURL = URL(fileURLWithPath: try Commands.binary(account))
-        process.arguments = arguments
-        if let directory { process.currentDirectoryURL = URL(fileURLWithPath: directory, isDirectory: true) }
-        process.environment = Commands.environment(account)
+        let startup: Data?
+        if let remote {
+            let request = HostProviderStartup(account: account, arguments: arguments, directory: directory)
+            try request.validate()
+            startup = try JSONEncoder().encode(request) + Data([0x0a])
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            process.arguments = remote.arguments(for: .provider)
+        } else {
+            startup = nil
+            process.executableURL = URL(fileURLWithPath: try Commands.binary(account))
+            process.arguments = arguments
+            if let directory { process.currentDirectoryURL = URL(fileURLWithPath: directory, isDirectory: true) }
+            process.environment = Commands.environment(account)
+        }
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         process.standardInput = input
         process.standardOutput = output
@@ -47,6 +57,10 @@ public final class ProviderRPC {
             output.fileHandleForReading.readabilityHandler = nil
             continuation.finish()
             throw error
+        }
+        if let startup {
+            let handle = input.fileHandleForWriting
+            writer.async { try? handle.write(contentsOf: startup) }
         }
         receiver = Task { [weak self] in
             var buffer = Data()

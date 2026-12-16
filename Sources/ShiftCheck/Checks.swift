@@ -23,7 +23,8 @@ struct ShiftCoreTests {
         checks.testAgentModelMenus()
         checks.testMuseCommandIDs()
         try checks.testStoreDirectoryAcrossRename()
-        print("18 Turnspan checks passed.")
+        try checks.testSSHHostArguments()
+        print("19 Turnspan checks passed.")
         let environment = ProcessInfo.processInfo.environment
         if let echo = environment["TURNSPAN_MUSE_ECHO_WRAPPER"] ?? environment["SHIFTDECK_MUSE_ECHO_WRAPPER"] {
             try await checks.testLiveMuseEcho(binary: echo)
@@ -111,6 +112,19 @@ struct ShiftCoreTests {
         equal(claude.path, "/new")
         check(claude.absoluteString.contains("folder="))
         check((try? Launch.bookmark("file:///tmp/test.command")) == nil)
+    }
+
+    func testSSHHostArguments() throws {
+        check((try? SSHHost(destination: "-oProxyCommand=id")) == nil)
+        check((try? SSHHost(destination: "bad host")) == nil)
+        check((try? SSHHost(destination: "studio", executable: "~/bin/turnspan")) == nil)
+        let host = try SSHHost(destination: "user@studio.local", executable: "/Users/user's Mac/turnspan")
+        let arguments = host.arguments(for: .request)
+        check(arguments.contains("BatchMode=yes"))
+        check(arguments.contains("StrictHostKeyChecking=yes"))
+        check(arguments.contains("ForwardAgent=no"))
+        equal(arguments.suffix(2).first, "user@studio.local")
+        equal(arguments.last, #"exec '/Users/user'"'"'s Mac/turnspan' host-request"#)
     }
 
     func testStoreDirectoryAcrossRename() throws {

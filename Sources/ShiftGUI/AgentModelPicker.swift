@@ -10,6 +10,7 @@ struct AgentModelPicker: View {
 
     let account: Account
     let demo: Bool
+    let host: HostAccess
     @Binding var modelID: String
     @Binding var effort: Effort?
     @State private var catalog: [AgentModel]?
@@ -48,7 +49,7 @@ struct AgentModelPicker: View {
         }.task(id: account.id) {
             guard !demo && account.provider != .claude else { return }
             do {
-                let models = try await Task.detached { try AgentModel.available(for: account) }.value
+                let models = try await host.call(.models(account), as: [AgentModel].self)
                 if !Task.isCancelled && !models.isEmpty { catalog = models }
             } catch {
                 // The built-in choices remain available when the client cannot list its models.

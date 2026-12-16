@@ -39,6 +39,7 @@ final class SessionControls: ObservableObject {
     @Published var draft = ""
     @Published var error: String?
 
+    let host: HostAccess
     private var client: ProviderRPC?
     private var streamID: String?
     private var starting = false
@@ -50,7 +51,8 @@ final class SessionControls: ObservableObject {
         isCodex || session.account.provider == .antigravity && !session.desktop
     }
 
-    init(session: Handoff, draft: String = "") {
+    init(session: Handoff, draft: String = "", host: HostAccess = HostAccess()) {
+        self.host = host
         self.session = session
         self.draft = draft
     }
@@ -65,13 +67,13 @@ final class SessionControls: ObservableObject {
         if !new && UUID(uuidString: existing) == nil {
             throw DeckError("Add a local provider session ID first.")
         }
-        if !isCodex && (!session.directory.hasPrefix("/") || !FileManager.default.fileExists(atPath: session.directory)) {
-            throw DeckError("The original workspace is unavailable on this Mac.")
+        if !isCodex {
+            let _: WorkspaceProject = try await host.call(.project(session.directory))
         }
 
         // Use the existing Codex daemon when available. Its threads retain their live turn.
         // Fall back only if the daemon connection itself is unavailable.
-        if isCodex, !new {
+        if isCodex, !new || host.remote != nil {
             do {
                 try await initialize(account: account, arguments: ["app-server", "proxy"])
             } catch {
@@ -125,7 +127,7 @@ final class SessionControls: ObservableObject {
 
     private func initialize(account: Account, arguments: [String]) async throws {
         let bridge = try ProviderRPC(account: account, arguments: arguments,
-                                     directory: isCodex ? nil : session.directory)
+                                     directory: isCodex ? nil : session.directory, remote: host.remote)
         client = bridge
         bridge.onDisconnect = { [weak self, weak bridge] in
             guard let self, let bridge, self.client === bridge else { return }
@@ -138,7 +140,7 @@ final class SessionControls: ObservableObject {
         }
         bridge.onEvent = { [weak self] method, params in self?.receive(method, params) }
         bridge.onRequest = { [weak self] method, params, id in self?.receiveRequest(method, params, id) }
-        let info = ["name": "turnspan", "version": "0.7.0"]
+        let info = ["name": "turnspan", "version": "0.8.0"]
         if isCodex {
             _ = try await bridge.request("initialize", ["clientInfo": info], timeout: 8)
             try bridge.notify("initialized")

@@ -48,37 +48,75 @@ enum SessionPage {
 @MainActor
 final class Dashboard: ObservableObject {
     let store = Store()
+    let host: HostAccess
+    let hostName: String
+    var remote: SSHHost? { host.remote }
     @Published var demo = CommandLine.arguments.contains("--demo")
     @Published var scanning = false
     @Published var deck = Deck()
     @Published var refreshing = false
     @Published var problem: String?
     @Published var notice: String?
+    @Published var connectionIssue: String?
     @Published var sessionPage: SessionPage?
     private var museConversations: [String: MuseConversation] = [:]
     private var providerSessions: [String: SessionControls] = [:]
     private var pendingSession: SessionPage?
 
-    init() {
-        do { deck = demo ? .demo() : try store.read() }
-        catch { problem = error.localizedDescription }
+    init(host: HostAccess = HostAccess(), snapshot: HostSnapshot? = nil) {
+        self.host = host
+        hostName = snapshot?.name ?? Host.current().localizedName ?? "This Mac"
+        if let snapshot {
+            demo = false
+            deck = snapshot.deck
+        } else {
+            do { deck = demo ? .demo() : try store.read() }
+            catch { problem = error.localizedDescription }
+        }
     }
 
-    func write(_ change: (inout Deck) throws -> Void) throws {
-        if demo { try change(&deck) } else { deck = try store.update(change) }
+    func write(_ change: (inout Deck) throws -> Void) async throws {
+        if demo {
+            try change(&deck)
+        } else if remote == nil {
+            deck = try store.update(change)
+        } else {
+            var current: HostSnapshot = try await host.call(.snapshot)
+            for _ in 0..<4 {
+                var replacement = current.deck
+                try change(&replacement)
+                let commit: HostCommit = try await host.call(.commit(revision: current.revision, deck: replacement))
+                current = commit.snapshot
+                deck = current.deck
+                if commit.applied { return }
+            }
+            throw DeckError("The remote Mac changed this data during your edit. Try saving again.")
+        }
     }
 
-    func save(_ change: (inout Deck) throws -> Void) {
-        do { try write(change) }
-        catch { problem = error.localizedDescription }
+    func save(_ change: @escaping (inout Deck) throws -> Void) {
+        Task {
+            do { try await write(change) }
+            catch { problem = error.localizedDescription }
+        }
     }
 
     func refresh(force: Bool = true) async {
         guard !refreshing else { return }
         refreshing = true
         defer { refreshing = false }
-        do { deck = demo ? .demo() : try await store.refresh(force: force) }
-        catch { problem = error.localizedDescription }
+        do {
+            if demo { deck = .demo() }
+            else if remote == nil { deck = try await store.refresh(force: force) }
+            else {
+                let snapshot: HostSnapshot = try await host.call(.refresh(force: force))
+                deck = snapshot.deck
+                connectionIssue = nil
+            }
+        } catch {
+            if remote != nil { connectionIssue = error.localizedDescription }
+            else if force { problem = error.localizedDescription }
+        }
     }
 
     func useLiveData() async {
@@ -92,19 +130,24 @@ final class Dashboard: ObservableObject {
         guard !demo, !scanning, !refreshing else { return }
         scanning = true
         defer { scanning = false }
-        do { deck = try await store.refreshSessions() }
-        catch { problem = error.localizedDescription }
+        do {
+            if remote == nil { deck = try await store.refreshSessions() }
+            else {
+                let snapshot: HostSnapshot = try await host.call(.scan)
+                deck = snapshot.deck
+            }
+        } catch { problem = error.localizedDescription }
     }
 
     func newMuse(_ session: Handoff, draft: String) async throws {
-        let conversation = MuseConversation(session: session, draft: draft)
+        let conversation = MuseConversation(session: session, draft: draft, host: host)
         try await conversation.connect(isNew: true)
         museConversations[session.sessionID.lowercased()] = conversation
         pendingSession = .muse(conversation)
     }
 
     func newProvider(_ session: Handoff, draft: String) async throws -> Handoff {
-        let controls = SessionControls(session: session, draft: draft)
+        let controls = SessionControls(session: session, draft: draft, host: host)
         try await controls.connect(new: true)
         providerSessions[sessionKey(controls.session)] = controls
         pendingSession = .provider(controls)
@@ -127,11 +170,11 @@ final class Dashboard: ObservableObject {
         let key = sessionKey(session)
         if session.account.provider == .muse {
             let museKey = session.sessionID.lowercased()
-            let conversation = museConversations[museKey] ?? MuseConversation(session: session)
+            let conversation = museConversations[museKey] ?? MuseConversation(session: session, host: host)
             museConversations[museKey] = conversation
             sessionPage = .muse(conversation)
         } else {
-            let controls = providerSessions[key] ?? SessionControls(session: session)
+            let controls = providerSessions[key] ?? SessionControls(session: session, host: host)
             providerSessions[key] = controls
             sessionPage = .provider(controls)
         }
@@ -139,7 +182,7 @@ final class Dashboard: ObservableObject {
 
     func reopen(_ session: Handoff) {
         Task {
-            do { try await Launch.reopen(session) }
+            do { try await host.perform(.reopen(session)) }
             catch { problem = error.localizedDescription }
         }
     }
@@ -158,13 +201,25 @@ enum Page: String, CaseIterable {
     }
 }
 
+private struct ActiveDashboardKey: FocusedValueKey {
+    typealias Value = Dashboard
+}
+
+extension FocusedValues {
+    var activeDashboard: Dashboard? {
+        get { self[ActiveDashboardKey.self] }
+        set { self[ActiveDashboardKey.self] = newValue }
+    }
+}
+
 @main
 struct TurnspanApp: App {
     @StateObject private var model = Dashboard()
+    @FocusedValue(\.activeDashboard) private var activeDashboard
 
     var body: some Scene {
         WindowGroup("Turnspan") {
-            DashboardView(model: model)
+            HostWorkspace(local: model)
                 .frame(minWidth: 850, minHeight: 620)
                 .preferredColorScheme(.dark)
         }
@@ -172,7 +227,7 @@ struct TurnspanApp: App {
         .defaultSize(width: 1210, height: 810)
         .commands {
             CommandGroup(after: .appInfo) {
-                Button("Refresh Usage") { Task { await model.refresh() } }.keyboardShortcut("r")
+                Button("Refresh Usage") { Task { await (activeDashboard ?? model).refresh() } }.keyboardShortcut("r")
             }
         }
     }
@@ -182,6 +237,7 @@ struct DashboardView: View {
     private static let brandIcon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
         .flatMap { NSImage(contentsOf: $0) }
     @ObservedObject var model: Dashboard
+    let switchHost: () -> Void
     @State private var page: Page = .overview
     @State private var compose = false
     @State private var prior: Handoff?
@@ -207,6 +263,16 @@ struct DashboardView: View {
                         Button("Use live data") { Task { await model.useLiveData() } }
                     }.font(.caption.weight(.semibold)).foregroundStyle(.black)
                         .padding(.horizontal, 28).padding(.vertical, 6).background(mint)
+                }
+                if let issue = model.connectionIssue {
+                    HStack {
+                        Label("Connection to \(model.hostName) interrupted", systemImage: "wifi.exclamationmark")
+                            .font(.caption.weight(.semibold)).help(issue)
+                        Spacer()
+                        Button("Retry") { Task { await model.refresh() } }.disabled(model.refreshing)
+                    }
+                    .padding(.horizontal, 28).padding(.vertical, 6)
+                    .foregroundStyle(.orange).background(Color.orange.opacity(0.09))
                 }
                 Divider().overlay(rule)
                 ZStack {
@@ -303,7 +369,7 @@ struct DashboardView: View {
             HStack(alignment: .center, spacing: 8) {
                 Circle().fill(mint).frame(width: 6, height: 6)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(model.demo ? "Demo data" : Host.current().localizedName ?? "This Mac")
+                    Text(model.demo ? "Demo data" : model.hostName)
                         .font(.system(size: 11, weight: .semibold))
                     Text("Refresh every \(model.deck.interval)m").font(.system(size: 10)).foregroundStyle(muted)
                 }
@@ -318,6 +384,10 @@ struct DashboardView: View {
         HStack(spacing: 12) {
             Text(model.sessionPage == nil ? page.rawValue : "Session").font(.system(size: 13, weight: .semibold)).foregroundStyle(muted)
             Spacer()
+            Button(action: switchHost) {
+                Label(model.remote == nil ? "This Mac" : model.hostName,
+                      systemImage: model.remote == nil ? "desktopcomputer" : "network")
+            }.help("Choose the Mac that runs your sessions")
             if let notice = model.notice {
                 Text(notice).font(.caption).foregroundStyle(mint)
             } else if let last = model.deck.lastRefresh {
@@ -444,7 +514,7 @@ struct DashboardView: View {
             Button("Continue…") { prior = session; queuedTask = nil; compose = true }
             Menu {
                 if !session.sessionID.isEmpty {
-                    Button(session.account.provider == .muse ? "Open in Terminal" : "Open in provider") { model.reopen(session) }
+                    Button(model.remote != nil ? "Open on host" : session.account.provider == .muse ? "Open in Terminal" : "Open in provider") { model.reopen(session) }
                 }
                 if recent {
                     Button("Bookmark") {
