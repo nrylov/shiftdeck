@@ -24,7 +24,19 @@ app="$destination/Shiftdeck.app"
 mkdir -p "$app/Contents/MacOS"
 install -m 755 "$binaries/ShiftdeckGUI" "$app/Contents/MacOS/Shiftdeck"
 install -m 755 "$binaries/shiftdeck" "$destination/shiftdeck"
-licenses="$app/Contents/Resources/ThirdParty"
+resources="$app/Contents/Resources"
+icon_build=$(mktemp -d)
+trap 'rm -r "$icon_build"' EXIT
+iconset="$icon_build/AppIcon.iconset"
+mkdir -p "$iconset" "$resources"
+for size in 16 32 128 256 512; do
+    double=$((size * 2))
+    sips -z "$size" "$size" Assets/AppIcon.png --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    sips -z "$double" "$double" Assets/AppIcon.png --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$resources/AppIcon.icns"
+
+licenses="$resources/ThirdParty"
 mkdir -p "$licenses"
 install -m 644 .build/checkouts/swift-markdown/LICENSE.txt "$licenses/swift-markdown-LICENSE.txt"
 install -m 644 .build/checkouts/swift-markdown/NOTICE.txt "$licenses/swift-markdown-NOTICE.txt"
@@ -37,11 +49,12 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleName</key><string>Shiftdeck</string>
     <key>CFBundleDisplayName</key><string>Shiftdeck</string>
     <key>CFBundleExecutable</key><string>Shiftdeck</string>
+    <key>CFBundleIconFile</key><string>AppIcon.icns</string>
     <key>CFBundleIdentifier</key><string>io.github.nrylov.shiftdeck</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.6.0</string>
-    <key>CFBundleVersion</key><string>9</string>
+    <key>CFBundleShortVersionString</key><string>0.6.1</string>
+    <key>CFBundleVersion</key><string>10</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

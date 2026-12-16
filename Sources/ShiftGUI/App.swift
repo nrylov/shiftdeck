@@ -179,6 +179,8 @@ struct ShiftdeckApp: App {
 }
 
 struct DashboardView: View {
+    private static let brandIcon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
+        .flatMap { NSImage(contentsOf: $0) }
     @ObservedObject var model: Dashboard
     @State private var page: Page = .overview
     @State private var compose = false
@@ -273,11 +275,17 @@ struct DashboardView: View {
     var sidebar: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Image(systemName: "point.3.connected.trianglepath.dotted")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(ink)
-                    .frame(width: 36, height: 36)
-                    .background(mint, in: RoundedRectangle(cornerRadius: 10))
+                Group {
+                    if let icon = Self.brandIcon {
+                        Image(nsImage: icon).resizable().scaledToFit()
+                    } else {
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(mint)
+                    }
+                }
+                .frame(width: 39, height: 39)
+                .accessibilityHidden(true)
                 Text("Shiftdeck").font(.system(size: 20, weight: .bold, design: .rounded))
             }.padding(.bottom, 26)
             ForEach(Page.allCases, id: \.self) { item in

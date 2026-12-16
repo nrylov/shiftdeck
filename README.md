@@ -1,5 +1,7 @@
 # Shiftdeck
 
+<img src="Assets/AppIcon.png" alt="Shiftdeck app icon" width="80" height="80">
+
 A native macOS dashboard and terminal app for rotating coding-agent subscriptions. Keep working in one agent until it reaches your cutoff, then start a fresh session with a handoff from the old one.
 
 ## Run on macOS
