@@ -20,7 +20,8 @@ struct ShiftCoreTests {
         try checks.testCoordinatorAssignmentsAndBatches()
         try checks.testPlannerClientsAndDependencies()
         checks.testPlannerModelPresets()
-        print("15 Shiftdeck checks passed.")
+        checks.testAgentModelMenus()
+        print("16 Shiftdeck checks passed.")
     }
 
     func check(_ condition: @autoclosure () -> Bool, line: UInt = #line) {
@@ -201,7 +202,6 @@ struct ShiftCoreTests {
             "--model", "gemini-4-neon", "--effort", "high", "--prompt-interactive=task"
         ])
         check((try? SessionOptions(model: "--unsafe").arguments(for: .grok, prompt: "task")) == nil)
-        equal(SessionOptions.antigravityModelIDs("Fetching available models...\ngemini-4-neon-low\tGemini 4 Neon"), ["gemini-4-neon-low"])
     }
 
     func testCoordinatorAssignmentsAndBatches() throws {
@@ -227,6 +227,23 @@ struct ShiftCoreTests {
         deck.updateTask(a.id) { $0.phase = .completed }
         check(deck.isReady(review))
         check(deck.taskAssignments()[review.id]?.account.provider != account.provider)
+    }
+
+    func testAgentModelMenus() {
+        for provider in Provider.allCases {
+            let choices = AgentModel.presets(for: provider)
+            check(!choices.isEmpty)
+            equal(Set(choices.map(\.id)).count, choices.count)
+        }
+        equal(AgentModel.cliModels("Fetching available models...\ngemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-4-neon-low\tDuplicate",
+                                   provider: .antigravity), [AgentModel("gemini-4-neon-low", "Gemini 4 Neon (Low)")])
+        equal(AgentModel.cliModels("muse-spark-1.3\nmuse-ember-1.1\nError: request failed", provider: .muse).map(\.id),
+              ["muse-spark-1.3", "muse-ember-1.1"])
+        equal(AgentModel.cliModels("Default model: grok-4.6\nAvailable models:\n  * grok-4.6 (default)\n  - grok-4.5",
+                                   provider: .grok), [AgentModel("grok-4.6", "Grok 4.6"), AgentModel("grok-4.5", "Grok 4.5")])
+        equal(AgentModel.codexModels(["data": [["model": "gpt-6-luna", "displayName": "GPT-6 Luna"],
+                                              ["model": "hidden-model", "hidden": true],
+                                              ["model": "gpt-6-luna"]]]), [AgentModel("gpt-6-luna", "GPT-6 Luna")])
     }
 
     func testPlannerModelPresets() {

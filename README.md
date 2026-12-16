@@ -16,7 +16,7 @@ The release is ad hoc signed. You can also build and sign locally with the packa
 
 ## Start a development session
 
-Choose **New session** for a coding task in any project. Pick a recent project or add a folder, choose a subscription manually or use the recommended account, and enter a prompt. The optional model ID and effort apply directly when Shiftdeck starts the provider CLI. A desktop draft opens in the provider composer, where you can choose model and effort before sending. **Preferred** uses the CLI when you specify either setting so those choices are applied.
+Choose **New session** for a coding task in any project. Pick a recent project or add a folder, choose a subscription manually or use the recommended account, and enter a prompt. The account-specific **Model** dropdown includes the provider default, known or discovered models, and **Custom model…** for exact IDs. Model and effort selections apply directly when Shiftdeck starts the provider CLI. A desktop draft opens in the provider composer, where you can choose model and effort before sending. **Preferred** uses the CLI when you specify either setting so those choices are applied.
 
 The Studio CLI takes the same settings over SSH:
 

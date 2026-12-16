@@ -39,9 +39,6 @@ struct Compose: View {
     @State private var surface = "preferred"
     @State private var modelID = ""
     @State private var effort: Effort?
-    @State private var availableModels: [String] = []
-    @State private var loadingModels = false
-    @State private var modelLookup: String?
     @State private var working = false
     @State private var error: String?
     @State private var copied = false
@@ -140,23 +137,8 @@ struct Compose: View {
                 }.fixedSize()
             }
             if let account {
-                HStack(spacing: 9) {
-                    TextField("Model ID or alias (provider default)", text: $modelID).textFieldStyle(.roundedBorder)
-                    if !availableModels.isEmpty {
-                        Menu("Models") {
-                            Button("Provider default") { modelID = "" }
-                            ForEach(availableModels, id: \.self) { id in Button(id) { modelID = id } }
-                        }.fixedSize()
-                    } else if [.codex, .claude, .antigravity].contains(account.provider) {
-                        Button(loadingModels ? "Loading…" : "Browse models") { loadModels(account) }
-                            .disabled(loadingModels)
-                    }
-                    Picker("Effort", selection: $effort) {
-                        Text("Provider default").tag(nil as Effort?)
-                        ForEach(Effort.supported(by: account.provider), id: \.self) { value in Text(value.label).tag(Optional(value)) }
-                    }.fixedSize()
-                }
-                if let modelLookup { Text(modelLookup).font(.caption).foregroundStyle(muted) }
+                AgentModelPicker(account: account, demo: model.demo, modelID: $modelID, effort: $effort)
+                    .id(account.id)
             }
             if let account {
                 Text(detail(account)).font(.caption).foregroundStyle(muted).fixedSize(horizontal: false, vertical: true)
@@ -176,8 +158,10 @@ struct Compose: View {
                 role = prior.role
                 title = prior.title
                 folder = prior.directory
-                modelID = prior.options?.model ?? ""
-                effort = prior.options?.effort
+                if account?.provider == prior.account.provider {
+                    modelID = prior.options?.model ?? ""
+                    effort = prior.options?.effort
+                }
                 showHandoff = true
             } else if let queuedTask {
                 title = queuedTask.title
@@ -192,9 +176,7 @@ struct Compose: View {
             if newRole == .reviewer && queuedTask == nil { author = prior?.account.provider ?? model.deck.route(.implementer)?.account.provider }
         }
             .onChange(of: author) { _, _ in choice = "" }
-            .onChange(of: account?.id) { previous, next in
-                availableModels = []
-                modelLookup = nil
+            .onChange(of: account?.provider) { previous, next in
                 if previous != nil && previous != next {
                     modelID = ""
                     effort = nil
@@ -236,27 +218,6 @@ struct Compose: View {
     private func copy(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
-    }
-
-    private func loadModels(_ account: Account) {
-        if model.demo && account.provider != .claude {
-            modelLookup = "Switch to live data to query this provider’s model list."
-            return
-        }
-        loadingModels = true
-        modelLookup = nil
-        Task {
-            defer { loadingModels = false }
-            do {
-                let models = try await Task.detached { try SessionOptions.availableModels(account) }.value
-                if self.account?.id == account.id {
-                    availableModels = models
-                    if models.isEmpty { modelLookup = "Enter a model ID from the provider." }
-                }
-            } catch {
-                if self.account?.id == account.id { modelLookup = error.localizedDescription }
-            }
-        }
     }
 
     private func launch() {

@@ -53,31 +53,86 @@ public struct SessionOptions: Codable, Equatable, Sendable {
         }
         return arguments
     }
+}
 
-    public static func availableModels(_ account: Account) throws -> [String] {
+public struct AgentModel: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+
+    public init(_ id: String, _ name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    public static func presets(for provider: Provider) -> [Self] {
+        switch provider {
+        case .codex:
+            [Self("gpt-6.3-astra", "GPT-6.3 Astra"), Self("gpt-6.2-sol", "GPT-6.2 Sol"), Self("gpt-6-luna", "GPT-6 Luna")]
+        case .claude:
+            [Self("sonnet", "Claude Sonnet"), Self("opus", "Claude Opus"), Self("haiku", "Claude Haiku"), Self("fable", "Claude Fable")]
+        case .antigravity:
+            [Self("gemini-4-neon-medium", "Gemini 4 Neon (Medium)"), Self("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)"),
+             Self("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"), Self("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+             Self("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"), Self("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)")]
+        case .muse:
+            [Self("muse-spark-1.3", "Muse Spark 1.3"), Self("muse-wonder-1.0", "Muse Wonder 1.0"), Self("muse-ember-1.1", "Muse Ember 1.1")]
+        case .grok:
+            [Self("grok-4.7", "Grok 4.7"), Self("grok-4.6", "Grok 4.6"), Self("grok-4.5", "Grok 4.5")]
+        }
+    }
+
+    public static func available(for account: Account) throws -> [Self] {
         switch account.provider {
         case .codex:
             let value = try Commands.rpc(account, arguments: ["app-server", "--listen", "stdio://"],
                                          method: "model/list", params: ["limit": 50])
-            let models = value["data"] as? [[String: Any]] ?? []
-            return models.compactMap { $0["model"] as? String }
+            return codexModels(value)
         case .claude:
-            return ["sonnet", "opus", "haiku"]
-        case .antigravity:
-            let text = try Commands.run(try Commands.binary(account), ["models"], account: account, timeout: 12)
-            return antigravityModelIDs(text)
-        case .muse, .grok:
-            return []
+            return presets(for: .claude)
+        case .antigravity, .muse, .grok:
+            let binary = try Commands.binary(account)
+            let arguments = account.provider == .muse ? ["exec", "--list-models"] : ["models"]
+            let output = try Commands.run(binary, arguments, account: account, timeout: 12)
+            return cliModels(output, provider: account.provider)
         }
     }
 
-    static func antigravityModelIDs(_ output: String) -> [String] {
+    static func codexModels(_ response: [String: Any]) -> [Self] {
+        let models = response["data"] as? [[String: Any]] ?? []
         var seen: Set<String> = []
-        let pattern = #/^\s*([A-Za-z0-9][A-Za-z0-9_.:/-]*[-/][A-Za-z0-9_.:/-]+)(?:\s|$)/#
-        return output.split(whereSeparator: \.isNewline).compactMap { line in
-            guard let match = String(line).firstMatch(of: pattern) else { return nil }
-            let id = String(match.1)
-            return seen.insert(id).inserted ? id : nil
+        return models.compactMap { item in
+            guard item["hidden"] as? Bool != true,
+                  let id = item["model"] as? String, !id.isEmpty, seen.insert(id).inserted else { return nil }
+            let name = item["displayName"] as? String ?? ""
+            return Self(id, name.isEmpty ? id : name)
+        }
+    }
+
+    static func cliModels(_ output: String, provider: Provider) -> [Self] {
+        var seen: Set<String> = []
+        var grokList = false
+        let presets = presets(for: provider)
+        let identifier = #/^[a-zA-Z0-9][a-zA-Z0-9_.:/-]*[-/][a-zA-Z0-9_.:/-]+$/#
+        return output.split(whereSeparator: \.isNewline).compactMap { raw in
+            let row = raw.trimmingCharacters(in: .whitespaces)
+            let fields: [Substring]
+            switch provider {
+            case .antigravity:
+                fields = row.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+            case .muse:
+                guard !row.contains(where: \.isWhitespace) else { return nil }
+                fields = [Substring(row)]
+            case .grok:
+                if row == "Available models:" { grokList = true; return nil }
+                guard grokList, row.hasPrefix("* ") || row.hasPrefix("- ") else { return nil }
+                fields = row.dropFirst(2).split(maxSplits: 1, whereSeparator: \.isWhitespace)
+            default: return nil
+            }
+            guard let id = fields.first.map(String.init), id.wholeMatch(of: identifier) != nil,
+                  seen.insert(id).inserted else { return nil }
+            let name = provider == .antigravity && fields.count == 2 ? String(fields[1])
+                : presets.first(where: { $0.id == id })?.name ?? id
+            return Self(id, name)
         }
     }
 }
