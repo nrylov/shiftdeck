@@ -3,7 +3,7 @@ import Foundation
 
 @main
 struct ShiftCoreTests {
-    static func main() throws {
+    static func main() async throws {
         let checks = Self()
         checks.testContinuationStaysOnCurrentAccountUntilItsCutoff()
         checks.testReviewCanExcludeTheWholeAuthorProvider()
@@ -21,7 +21,12 @@ struct ShiftCoreTests {
         try checks.testPlannerClientsAndDependencies()
         checks.testPlannerModelPresets()
         checks.testAgentModelMenus()
-        print("16 Shiftdeck checks passed.")
+        checks.testMuseCommandIDs()
+        print("17 Shiftdeck checks passed.")
+        if let echo = ProcessInfo.processInfo.environment["SHIFTDECK_MUSE_ECHO_WRAPPER"] {
+            try await checks.testLiveMuseEcho(binary: echo)
+            print("Muse streaming and same-session reattach passed.")
+        }
     }
 
     func check(_ condition: @autoclosure () -> Bool, line: UInt = #line) {
@@ -244,6 +249,58 @@ struct ShiftCoreTests {
         equal(AgentModel.codexModels(["data": [["model": "gpt-6-luna", "displayName": "GPT-6 Luna"],
                                               ["model": "hidden-model", "hidden": true],
                                               ["model": "gpt-6-luna"]]]), [AgentModel("gpt-6-luna", "GPT-6 Luna")])
+    }
+
+    func testMuseCommandIDs() {
+        let first = MuseClient.newID()
+        let second = MuseClient.newID()
+        check(UUID(uuidString: first) != nil)
+        check(first.split(separator: "-")[2].first == "7")
+        check(first != second)
+    }
+
+    @MainActor
+    func testLiveMuseEcho(binary: String) async throws {
+        var account = Account(id: "muse-test", provider: .muse, name: "Muse echo", plan: "")
+        account.binary = binary
+        let id = MuseClient.newID()
+        let owner = try MuseClient(account: account, sessionID: id)
+        defer { owner.close() }
+        try await owner.initialize()
+        let start = try await owner.request("session/start", [
+            "sessionId": id, "commandId": MuseClient.newID(), "approvalMode": "onRequest",
+            "workspaceRoot": FileManager.default.temporaryDirectory.path
+        ])
+        let session = try unwrap(start["session"] as? MuseClient.Object)
+        equal(session["sessionId"] as? String, id)
+        let cursor = try unwrap(start["viewCursor"] as? String)
+        var finalAnswer: String?
+        var completed = false
+        owner.onEvent = { method, event in
+            if method == "turn/completed" { completed = event["terminal"] as? String == "completed" }
+            if method == "item/completed", let item = event["item"] as? MuseClient.Object,
+               item["kind"] as? String == "agentMessage" { finalAnswer = item["text"] as? String }
+        }
+        _ = try await owner.request("view/subscribe", ["sessionId": id, "after": cursor])
+        let sent = try await owner.request("turn/start", [
+            "sessionId": id, "commandId": MuseClient.newID(), "ifBusy": "queue",
+            "input": [["type": "text", "text": "Echo this **formatted** test message."]]
+        ])
+        equal(sent["status"] as? String, "accepted")
+        let deadline = Date.now.addingTimeInterval(10)
+        while !completed, Date.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        check(completed)
+        check(finalAnswer?.contains("formatted") == true)
+
+        let peer = try MuseClient(account: account, sessionID: id)
+        defer { peer.close() }
+        try await peer.initialize()
+        let reopened = try await peer.request("session/resume", [
+            "sessionId": id, "commandId": MuseClient.newID(), "history": "inline"
+        ])
+        equal((reopened["session"] as? MuseClient.Object)?["sessionId"] as? String, id)
+        let items = try unwrap((reopened["history"] as? MuseClient.Object)?["items"] as? [MuseClient.Object])
+        check(items.contains { $0["kind"] as? String == "agentMessage" })
     }
 
     func testPlannerModelPresets() {

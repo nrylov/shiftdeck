@@ -1,0 +1,377 @@
+import ShiftCore
+import SwiftUI
+
+struct MuseItem: Identifiable {
+    let id: String
+    let kind: String
+    let title: String
+    let status: String
+    let revision: Int
+    var text: String
+    let output: String
+    let outputReference: String?
+
+    init?(_ item: MuseClient.Object) {
+        guard let id = item["itemId"] as? String, let kind = item["kind"] as? String else { return nil }
+        self.id = id
+        self.kind = kind
+        title = item["bashTitle"] as? String ?? item["label"] as? String
+            ?? item["tool"] as? String ?? item["objective"] as? String ?? kind
+        status = item["status"] as? String ?? ""
+        revision = item["revision"] as? Int ?? 0
+        text = item["text"] as? String ?? item["displayText"] as? String
+            ?? item["commandText"] as? String ?? item["message"] as? String ?? ""
+        output = item["visibleOutput"] as? String ?? ""
+        outputReference = (item["outputRef"] as? MuseClient.Object)?["id"] as? String
+    }
+
+    var isMessage: Bool { kind == "userMessage" || kind == "agentMessage" }
+    var isVisible: Bool {
+        isMessage || ["toolCall", "userShell", "subagent", "workflow", "systemNotice", "peerMessage", "backgroundTerminalCompletion"].contains(kind)
+    }
+}
+
+struct MuseApproval: Identifiable {
+    let id: String
+    let label: String
+    let details: String
+    let requirement: Any
+    let choices: [Choice]
+
+    struct Choice: Identifiable {
+        let id: String
+        let label: String
+        let allow: Bool
+    }
+
+    init?(_ data: MuseClient.Object) {
+        guard let id = data["approvalId"] as? String,
+              let requirement = data["currentRequirementId"] else { return nil }
+        self.id = id
+        self.requirement = requirement
+        let subject = data["subject"] as? MuseClient.Object ?? [:]
+        label = subject["command"] as? String ?? subject["path"] as? String
+            ?? subject["target"] as? String ?? subject["host"] as? String
+            ?? data["toolName"] as? String ?? "Tool action"
+        details = [data["reviewerReason"] as? String, data["rawArgs"] as? String].compactMap { $0 }
+            .filter { !$0.isEmpty }.joined(separator: "\n\n")
+        choices = (data["availableChoices"] as? [MuseClient.Object] ?? []).compactMap { entry in
+            guard let id = entry["choiceId"] as? String, let decision = entry["decision"] as? String,
+                  decision == "denied" || (decision == "approved" && entry["scope"] as? String == "once") else { return nil }
+            return Choice(id: id, label: decision == "approved" ? "Allow once" : "Deny", allow: decision == "approved")
+        }
+    }
+}
+
+struct MuseQuestionRequest: Identifiable {
+    let id: String
+    let questions: [Question]
+
+    struct Question: Identifiable {
+        let id: String
+        let title: String
+        let options: [String]
+        let multiple: Bool
+        let minSelections: Int
+        let maxSelections: Int
+    }
+
+    init?(_ data: MuseClient.Object) {
+        guard let id = data["userInputId"] as? String else { return nil }
+        self.id = id
+        questions = (data["questions"] as? [MuseClient.Object] ?? []).compactMap { entry in
+            guard let id = entry["id"] as? String, let title = entry["question"] as? String else { return nil }
+            let selection = entry["selection"] as? MuseClient.Object ?? [:]
+            let multiple = selection["mode"] as? String == "multiple"
+            let options = (entry["options"] as? [MuseClient.Object] ?? []).compactMap { $0["label"] as? String }
+            return Question(id: id, title: title, options: options, multiple: multiple,
+                            minSelections: selection["minSelections"] as? Int ?? 1,
+                            maxSelections: selection["maxSelections"] as? Int ?? (multiple ? options.count : 1))
+        }
+        if questions.isEmpty { return nil }
+    }
+}
+
+@MainActor
+final class MuseConversation: ObservableObject, Identifiable {
+    let session: Handoff
+    nonisolated let id: UUID
+    @Published private(set) var client: MuseClient?
+    @Published private(set) var connected = false
+    @Published private(set) var connecting = false
+    @Published private(set) var terminalOnly = false
+    @Published private(set) var status = "Saved session"
+    @Published private(set) var currentModel: String?
+    @Published private(set) var turnID: String?
+    @Published private(set) var items: [MuseItem] = []
+    @Published private(set) var history: [SessionMessage] = []
+    @Published private(set) var workers: [String] = []
+    @Published private(set) var tasks: [String] = []
+    @Published private(set) var approvals: [MuseApproval] = []
+    @Published private(set) var questions: [MuseQuestionRequest] = []
+    @Published var draft: String
+    @Published var effort: Effort?
+    @Published var error: String?
+    @Published private(set) var working = false
+
+    private let sessionID: String
+    private var historySource: ActivityReader?
+    private var sidebarTask: Task<Void, Never>?
+    private let commandsWithOutput = Set(["toolCall", "userShell", "backgroundTerminalCompletion"])
+
+    init(session: Handoff, draft: String = "") {
+        self.session = session
+        id = session.id
+        self.draft = draft
+        effort = session.options?.effort
+        sessionID = session.sessionID.lowercased()
+    }
+
+    func inspectSaved() async {
+        guard !connected, !connecting else { return }
+        let account = session.account
+        let id = sessionID
+        let saved = session
+        if let isLegacy = try? await Task.detached(operation: { try MuseClient.isTerminalOnly(account, sessionID: id) }).value,
+           !connected && !connecting {
+            terminalOnly = isLegacy
+        }
+        guard !connected && !connecting else { return }
+        do {
+            if historySource == nil {
+                historySource = try await Task.detached { try ActivityReader.connect(saved) }.value
+            }
+            guard let source = historySource else { return }
+            let activity = try await Task.detached { try source.read() }.value
+            guard !connected, !connecting else { return }
+            history = activity.messages
+            status = terminalOnly ? "Running in Muse Terminal" : activity.status
+        } catch {
+            // A new or recently attached session may not yet be in the saved index.
+        }
+    }
+
+    func connect(isNew: Bool = false) async throws {
+        guard !connected, !connecting else { return }
+        connecting = true
+        error = nil
+        defer { connecting = false }
+        let account = session.account
+        let id = sessionID
+        if !isNew {
+            terminalOnly = (try? await Task.detached {
+                try MuseClient.isTerminalOnly(account, sessionID: id)
+            }.value) == true
+        }
+        if terminalOnly {
+            throw DeckError("This Muse session is running in terminal-only mode. Exit it in Muse, then choose Resume here.")
+        }
+        let connection = try MuseClient(account: account, sessionID: id)
+        client = connection
+        connection.onEvent = { [weak self] method, params in self?.receive(method, params) }
+        connection.onDisconnect = { [weak self, weak connection] in
+            guard let self, self.client === connection else { return }
+            self.connected = false
+            self.status = "Disconnected"
+            self.sidebarTask?.cancel()
+            self.sidebarTask = nil
+        }
+        do {
+            try await connection.initialize()
+            var params: MuseClient.Object = command()
+            if isNew {
+                params["workspaceRoot"] = session.directory
+                params["approvalMode"] = "onRequest"
+                if let model = session.options?.model.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
+                    params["modelId"] = model
+                }
+            } else {
+                params["history"] = "inline"
+            }
+            let answer = try await connection.request(isNew ? "session/start" : "session/resume", params, timeout: 35)
+            guard let row = answer["session"] as? MuseClient.Object, let cursor = answer["viewCursor"] as? String,
+                  (row["sessionId"] as? String)?.lowercased() == id else {
+                throw DeckError("Muse did not confirm the selected session.")
+            }
+            let initial = answer["history"] as? MuseClient.Object
+            let snapshot = (initial?["snapshot"] as? MuseClient.Object)?["state"] as? MuseClient.Object
+            let savedItems = (initial?["items"] ?? snapshot?["items"]) as? [MuseClient.Object] ?? []
+            items = Array(savedItems.compactMap(MuseItem.init).filter(\.isVisible).suffix(120))
+            currentModel = row["modelId"] as? String
+            turnID = row["activeTurnId"] as? String
+            status = (row["status"] as? String)?.capitalized ?? "Connected"
+            _ = try await connection.request("view/subscribe", ["sessionId": id, "after": cursor])
+            connected = true
+            await refreshApprovals()
+            startSidebarRefresh()
+        } catch {
+            connection.close()
+            client = nil
+            throw error
+        }
+    }
+
+    func send(steer: Bool = false) async {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let client, connected, !working, !text.isEmpty else { return }
+        guard text.utf8.count <= 95_000, !text.contains("\u{0}") else {
+            error = "Keep Muse messages under 95 KB."
+            return
+        }
+        let original = draft
+        working = true
+        error = nil
+        defer { working = false }
+        var params = command()
+        params["input"] = [["type": "text", "text": text]]
+        if let effort { params["reasoningEffort"] = effort.rawValue }
+        let method: String
+        if steer, let turnID {
+            params["expectedTurnId"] = turnID
+            method = "turn/steer"
+        } else {
+            params["ifBusy"] = "queue"
+            method = "turn/start"
+        }
+        do {
+            let result = try await client.request(method, params)
+            if draft == original { draft = "" }
+            if result["disposition"] as? String == "queued" { status = "Follow-up queued" }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func interrupt() async {
+        guard let client, connected, let turnID else { return }
+        var params = command()
+        params["turnId"] = turnID
+        do { _ = try await client.request("turn/interrupt", params) }
+        catch { self.error = error.localizedDescription }
+    }
+
+    func changeModel(_ model: String) async {
+        guard let client, connected, turnID == nil else { return }
+        var params = command()
+        params["model"] = ["modelId": model]
+        do {
+            _ = try await client.request("session/setModel", params)
+            currentModel = model
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func decide(_ approval: MuseApproval, choice: MuseApproval.Choice) async {
+        guard connected, let client, approvals.contains(where: { $0.id == approval.id }) else { return }
+        var params = command()
+        params["approvalId"] = approval.id
+        params["requirementId"] = approval.requirement
+        params["choiceId"] = choice.id
+        do {
+            _ = try await client.request("approval/decide", params)
+            if let index = approvals.firstIndex(where: { $0.id == approval.id }) { approvals.remove(at: index) }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func answer(_ question: MuseQuestionRequest, values: [MuseClient.Object]) async {
+        guard connected, let client, questions.contains(where: { $0.id == question.id }) else { return }
+        var params = command()
+        params["userInputId"] = question.id
+        params["answers"] = values
+        do {
+            _ = try await client.request("userInput/answer", params)
+            questions.removeAll { $0.id == question.id }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func output(for item: MuseItem) async throws -> String {
+        guard let reference = item.outputReference, let client, connected else { return item.output }
+        let result = try await client.request("item/readOutput", [
+            "sessionId": sessionID, "itemId": item.id, "outputRef": reference, "offsetBytes": 0, "lengthBytes": 48_000
+        ])
+        guard result["encoding"] as? String != "base64" else { return "Muse returned binary output." }
+        let content = result["content"] as? String ?? item.output
+        return result["eof"] as? Bool == false ? content + "\n\n[Output truncated]" : content
+    }
+
+    private func command() -> MuseClient.Object { ["sessionId": sessionID, "commandId": MuseClient.newID()] }
+
+    private func receive(_ method: String, _ params: MuseClient.Object) {
+        guard (params["sessionId"] as? String)?.lowercased() == sessionID else { return }
+        switch method {
+        case "item/started", "item/updated", "item/completed":
+            guard let row = params["item"] as? MuseClient.Object, let item = MuseItem(row), item.isVisible else { return }
+            if let index = items.firstIndex(where: { $0.id == item.id }) {
+                if item.revision >= items[index].revision { items[index] = item }
+            } else {
+                items.append(item)
+                if items.count > 120 { items.removeFirst(items.count - 120) }
+            }
+        case "item/delta":
+            guard let id = params["itemId"] as? String, let index = items.firstIndex(where: { $0.id == id }),
+                  items[index].isMessage, let delta = params["delta"] as? String,
+                  items[index].status != "completed" else { return }
+            items[index].text.append(delta)
+        case "session/statusChanged":
+            if let state = params["status"] as? String { status = state.capitalized }
+        case "turn/started":
+            turnID = params["turnId"] as? String
+            status = "Working"
+        case "turn/completed":
+            if turnID == params["turnId"] as? String {
+                turnID = nil
+                status = (params["terminal"] as? String)?.capitalized ?? "Idle"
+            }
+            if let failure = params["error"] as? MuseClient.Object {
+                error = failure["message"] as? String ?? "The Muse turn failed."
+            }
+        case "approval/request", "approval/requested", "approval/updated":
+            addApproval(params)
+        case "approval/resolved":
+            if let id = params["approvalId"] as? String { approvals.removeAll { $0.id == id } }
+        case "userInput/request", "userInput/requested":
+            addQuestion(params)
+        case "userInput/settled":
+            if let id = params["userInputId"] as? String { questions.removeAll { $0.id == id } }
+        default: break
+        }
+    }
+
+    private func addApproval(_ params: MuseClient.Object) {
+        guard let approval = MuseApproval(params) else { return }
+        if let index = approvals.firstIndex(where: { $0.id == approval.id }) { approvals[index] = approval }
+        else { approvals.append(approval) }
+    }
+
+    private func addQuestion(_ params: MuseClient.Object) {
+        guard let question = MuseQuestionRequest(params), !questions.contains(where: { $0.id == question.id }) else { return }
+        questions.append(question)
+    }
+
+    private func refreshApprovals() async {
+        guard let client, let data = try? await client.request("approval/listPending", ["sessionId": sessionID]) else { return }
+        for row in data["approvals"] as? [MuseClient.Object] ?? [] { addApproval(row) }
+        for row in data["userInputs"] as? [MuseClient.Object] ?? [] { addQuestion(row) }
+    }
+
+    private func startSidebarRefresh() {
+        sidebarTask?.cancel()
+        sidebarTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, let client = self.client, self.connected else { return }
+                let id = self.sessionID
+                if let state = try? await client.request("subagent/list", ["sessionId": id], timeout: 6) {
+                    self.workers = (state["subagents"] as? [MuseClient.Object] ?? []).map { row in
+                        let name = row["name"] as? String ?? row["definitionName"] as? String ?? "Subagent"
+                        return name + " · " + (row["controlStatus"] as? String ?? "Unknown").capitalized
+                    }
+                }
+                if let state = try? await client.request("task/list", ["sessionId": id], timeout: 6) {
+                    self.tasks = (state["tasks"] as? [MuseClient.Object] ?? []).map { row in
+                        let name = row["command"] as? String ?? row["tool"] as? String ?? "Task"
+                        return name + " · " + (row["status"] as? String ?? "Unknown").capitalized
+                    }
+                }
+                do { try await Task.sleep(for: .seconds(5)) }
+                catch { return }
+            }
+        }
+    }
+}

@@ -70,6 +70,8 @@ struct Compose: View {
 
     private var options: SessionOptions { SessionOptions(model: modelID, effort: effort) }
 
+    private var inShiftdeck: Bool { account?.provider == .muse && surface != "terminal" }
+
     private var desktop: Bool {
         guard let account else { return false }
         return account.provider.desktop && surface != "terminal"
@@ -132,7 +134,11 @@ struct Compose: View {
                 }
                 Picker("Open in", selection: $surface) {
                     Text("Preferred").tag("preferred")
-                    Text("Desktop").tag("desktop")
+                    if account?.provider == .muse {
+                        Text("Shiftdeck").tag("in-app")
+                    } else if account?.provider.desktop == true {
+                        Text("Desktop").tag("desktop")
+                    }
                     Text("Terminal").tag("terminal")
                 }.fixedSize()
             }
@@ -149,9 +155,9 @@ struct Compose: View {
                 Spacer()
                 Button(copied ? "Copied" : "Copy prompt") { copy(prompt); copied = true }
                     .disabled(task.isEmpty && notes.isEmpty)
-                Button(working ? "Opening…" : desktop ? "Open desktop draft" : "Start in Terminal") { launch() }
+                Button(working ? "Opening…" : inShiftdeck ? "Open in Shiftdeck" : desktop ? "Open desktop draft" : "Start in Terminal") { launch() }
                     .buttonStyle(DeckPrimaryButton())
-                    .disabled(account == nil || working || folder.isEmpty || (task.isEmpty && notes.isEmpty))
+                    .disabled(account == nil || working || folder.isEmpty || (!inShiftdeck && task.isEmpty && notes.isEmpty))
             }
         }.onAppear {
             if let prior {
@@ -177,6 +183,9 @@ struct Compose: View {
         }
             .onChange(of: author) { _, _ in choice = "" }
             .onChange(of: account?.provider) { previous, next in
+                if (surface == "in-app" && next != .muse) || (surface == "desktop" && next?.desktop != true) {
+                    surface = "preferred"
+                }
                 if previous != nil && previous != next {
                     modelID = ""
                     effort = nil
@@ -194,7 +203,9 @@ struct Compose: View {
 
     private func detail(_ account: Account) -> String {
         var notes = [choice.isEmpty ? recommendation?.reason ?? "" : "Manual account selection"]
-        if desktop {
+        if inShiftdeck {
+            notes.append("Review the draft and send it in Shiftdeck.")
+        } else if desktop {
             notes.append("Confirm the signed-in account in the provider app.")
             if options.isConfigured { notes.append("Set the requested model and effort in the desktop composer before sending.") }
             if let app = Launch.desktopApplication(for: account) {
@@ -238,9 +249,25 @@ struct Compose: View {
                 let clipboard = usesClipboard(account)
                 let firstWords = String(task.split(whereSeparator: \.isWhitespace).prefix(9).joined(separator: " ").prefix(100))
                 let sessionName = name.isEmpty ? (firstWords.isEmpty ? "Untitled session" : firstWords) : name
-                let session = try await Launch.start(account: account, role: role,
-                    title: sessionName,
-                    prompt: prompt, directory: folder, desktop: desktop, pasteManually: clipboard, options: options)
+                let session: Handoff
+                if inShiftdeck {
+                    let path = (folder as NSString).expandingTildeInPath
+                    var isDirectory: ObjCBool = false
+                    guard path.hasPrefix("/"), FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
+                          isDirectory.boolValue else { throw DeckError("Choose an existing workspace folder.") }
+                    _ = try options.arguments(for: .muse, prompt: prompt)
+                    var muse = Handoff(account: account, role: role, title: sessionName, directory: path, desktop: false)
+                    muse.sessionID = MuseClient.newID()
+                    muse.attachInTerminal = true
+                    muse.options = options
+                    let draft = prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : "Role: \(role.rawValue)\n\n" + prompt
+                    try await model.newMuse(muse, draft: draft)
+                    session = muse
+                } else {
+                    session = try await Launch.start(account: account, role: role,
+                        title: sessionName,
+                        prompt: prompt, directory: folder, desktop: desktop, pasteManually: clipboard, options: options)
+                }
                 opened = true
                 if clipboard { copy("Role: \(role.rawValue)\n\n" + prompt) }
                 try model.write { deck in
@@ -257,13 +284,14 @@ struct Compose: View {
                         }
                     }
                 }
-                model.notice = clipboard ? "Prompt copied" : desktop ? "Session draft opened" : "Session opened"
+                model.notice = clipboard ? "Prompt copied" : desktop || inShiftdeck ? "Session draft opened" : "Session opened"
                 dismiss()
             } catch {
                 if claimed && !opened, let queuedTask {
                     model.save { $0.updateTask(queuedTask.id) { $0.phase = .queued; $0.accountID = nil } }
                 }
                 self.error = opened ? "The provider opened the session, but Shiftdeck couldn’t save its record." : error.localizedDescription
+                if opened && inShiftdeck { dismiss() }
             }
         }
     }

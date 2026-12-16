@@ -41,6 +41,9 @@ final class Dashboard: ObservableObject {
     @Published var refreshing = false
     @Published var problem: String?
     @Published var notice: String?
+    @Published var museSheet: MuseConversation?
+    private var museConversations: [String: MuseConversation] = [:]
+    private var pendingMuse: MuseConversation?
 
     init() {
         do { deck = demo ? .demo() : try store.read() }
@@ -77,6 +80,27 @@ final class Dashboard: ObservableObject {
         defer { scanning = false }
         do { deck = try await store.refreshSessions() }
         catch { problem = error.localizedDescription }
+    }
+
+    func newMuse(_ session: Handoff, draft: String) async throws {
+        let conversation = MuseConversation(session: session, draft: draft)
+        try await conversation.connect(isNew: true)
+        museConversations[session.sessionID.lowercased()] = conversation
+        pendingMuse = conversation
+    }
+
+    func presentPendingMuse() {
+        if let pendingMuse {
+            museSheet = pendingMuse
+            self.pendingMuse = nil
+        }
+    }
+
+    func openMuse(_ session: Handoff) {
+        let key = session.sessionID.lowercased()
+        let conversation = museConversations[key] ?? MuseConversation(session: session)
+        museConversations[key] = conversation
+        museSheet = conversation
     }
 
     func reopen(_ session: Handoff) {
@@ -178,9 +202,10 @@ struct DashboardView: View {
             }
         }
         .onChange(of: page) { _, value in
-            if value == .sessions, model.deck.recentSessions == nil { Task { await model.scan() } }
+            if value == .sessions { Task { await model.scan() } }
         }
-        .sheet(isPresented: $compose) { Compose(model: model, prior: prior, queuedTask: queuedTask) }
+        .sheet(isPresented: $compose, onDismiss: model.presentPendingMuse) { Compose(model: model, prior: prior, queuedTask: queuedTask) }
+        .sheet(item: $model.museSheet) { MuseSessionView(conversation: $0, demo: model.demo) }
         .sheet(isPresented: $bookmark) { BookmarkForm(model: model) }
         .sheet(item: $editing) { AccountForm(model: model, account: $0) }
         .sheet(item: $manual) { ReadingForm(model: model, account: $0) }
@@ -349,15 +374,22 @@ struct DashboardView: View {
                     .font(.caption).foregroundStyle(muted).lineLimit(1).truncationMode(.middle)
             }
             Spacer()
-            if !session.sessionID.isEmpty {
-                Button("Inspect") { inspection = session }
-            }
-            let profileOnly = session.sessionID.hasPrefix("claude://") && Launch.desktopApplication(for: session.account) != nil
-            Button(session.sessionID.isEmpty ? "Add link or ID" : profileOnly ? "Open profile" : "Open") {
-                if session.sessionID.isEmpty { reference = session } else { model.reopen(session) }
+            if session.account.provider == .muse && !session.sessionID.isEmpty {
+                Button("Open in Shiftdeck") { model.openMuse(session) }
+            } else {
+                if !session.sessionID.isEmpty {
+                    Button("Inspect") { inspection = session }
+                }
+                let profileOnly = session.sessionID.hasPrefix("claude://") && Launch.desktopApplication(for: session.account) != nil
+                Button(session.sessionID.isEmpty ? "Add link or ID" : profileOnly ? "Open profile" : "Open") {
+                    if session.sessionID.isEmpty { reference = session } else { model.reopen(session) }
+                }
             }
             Button("Continue…") { prior = session; queuedTask = nil; compose = true }
             Menu {
+                if session.account.provider == .muse && !session.sessionID.isEmpty {
+                    Button("Open in Terminal") { model.reopen(session) }
+                }
                 if recent {
                     Button("Bookmark") {
                         model.save { deck in

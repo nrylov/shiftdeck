@@ -83,8 +83,12 @@ struct SessionInspector: View {
                                 Spacer()
                                 if let time = row.date { Text(time, style: .time).font(.caption).foregroundStyle(muted) }
                             }
-                            Text(row.text).font(.body).lineSpacing(3).textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if row.author == "You" {
+                                Text(row.text).font(.body).lineSpacing(3).textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            } else {
+                                ChatMarkdown(source: row.text)
+                            }
                         }
                         .padding(14).background(row.author == "You" ? mint.opacity(0.08) : panel,
                                                  in: RoundedRectangle(cornerRadius: 10))

@@ -66,10 +66,10 @@ public enum Sessions {
         }
         let listed = Set(sessions.map(\.reference))
         sessions += running.compactMap { row in
-            guard let id = uuid(row["sessionId"]), attachable.contains(id), !listed.contains(id) else { return nil }
+            guard let id = uuid(row["sessionId"]), !listed.contains(id) else { return nil }
             return RecentSession(accountID: account.id, reference: id,
                        title: title(row["name"], row["workspaceLabel"], fallback: "Muse session"),
-                       directory: "", updated: .now, desktop: false, attachInTerminal: true)
+                       directory: "", updated: .now, desktop: false, attachInTerminal: attachable.contains(id))
         }
         return Array(sorted(sessions).prefix(30))
     }

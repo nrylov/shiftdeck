@@ -24,6 +24,11 @@ app="$destination/Shiftdeck.app"
 mkdir -p "$app/Contents/MacOS"
 install -m 755 "$binaries/ShiftdeckGUI" "$app/Contents/MacOS/Shiftdeck"
 install -m 755 "$binaries/shiftdeck" "$destination/shiftdeck"
+licenses="$app/Contents/Resources/ThirdParty"
+mkdir -p "$licenses"
+install -m 644 .build/checkouts/swift-markdown/LICENSE.txt "$licenses/swift-markdown-LICENSE.txt"
+install -m 644 .build/checkouts/swift-markdown/NOTICE.txt "$licenses/swift-markdown-NOTICE.txt"
+install -m 644 .build/checkouts/swift-cmark/COPYING "$licenses/swift-cmark-COPYING.txt"
 
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -35,8 +40,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>io.github.nrylov.shiftdeck</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.4.2</string>
-    <key>CFBundleVersion</key><string>7</string>
+    <key>CFBundleShortVersionString</key><string>0.5.0</string>
+    <key>CFBundleVersion</key><string>8</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

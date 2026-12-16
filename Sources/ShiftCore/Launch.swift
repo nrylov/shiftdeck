@@ -117,9 +117,16 @@ public enum Launch {
             try await terminal(account, arguments: ["--conversation", reference], path: workspace(handoff))
         case (.claude, false), (.grok, _):
             try await terminal(account, arguments: ["--resume", reference], path: workspace(handoff))
-        case (.codex, false), (.muse, _):
-            let verb = account.provider == .muse && handoff.attachInTerminal == true ? "attach" : "resume"
-            try await terminal(account, arguments: [verb, reference], path: workspace(handoff))
+        case (.muse, _):
+            let attachable = try await Task.detached {
+                try MuseClient.attachability(account, sessionID: reference)
+            }.value
+            if attachable == false {
+                throw DeckError("This session is already running in Muse's terminal. Switch to that window, or exit the session there before resuming.")
+            }
+            try await terminal(account, arguments: [attachable == true ? "attach" : "resume", reference], path: workspace(handoff))
+        case (.codex, false):
+            try await terminal(account, arguments: ["resume", reference], path: workspace(handoff))
         }
     }
 
