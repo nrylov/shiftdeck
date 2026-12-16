@@ -115,14 +115,13 @@ public enum Usage {
             }
             quotas = codex(output)
         case .claude:
-            let versionText = try Commands.run(cli, ["--version"], account: account, timeout: 5)
-            let parts = (versionText.split(separator: " ").first ?? "").split(separator: ".").compactMap { Int($0) }
-            guard parts.count == 3, !parts.lexicographicallyPrecedes([2, 1, 329]) else {
-                throw DeckError("Update Claude Code to 2.1.329 or newer for automatic usage.")
-            }
+            try requireVersion([2, 1, 329], command: cli, account: account)
             output = try Commands.run(cli, ["-p", "--no-session-persistence", "/usage"], account: account)
             quotas = claude(output)
         case .muse, .grok, .antigravity:
+            if account.provider == .antigravity {
+                try requireVersion([1, 5, 22], command: cli, account: account)
+            }
             output = try Commands.run(cli, ["usage", "--json"], account: account, acceptOutputOnError: true)
             guard let root = json(output) else { throw DeckError("The CLI did not return usage JSON.") }
             switch account.provider {
@@ -144,6 +143,17 @@ public enum Usage {
             throw DeckError("No subscription percentage available. Enter a manual reading if needed.")
         }
         return Reading(source: "Live · \(account.provider.executable)", quotas: quotas)
+    }
+
+    private static func requireVersion(_ minimum: [Int], command: String, account: Account) throws {
+        let version = try Commands.run(command, ["--version"], account: account, timeout: 5)
+        let token = version.split(whereSeparator: \.isWhitespace).first ?? ""
+        let parts = token.drop(while: { $0 == "v" }).split(separator: ".", omittingEmptySubsequences: false)
+        let numbers = parts.compactMap { Int($0) }
+        guard parts.count == 3, numbers.count == 3, !numbers.lexicographicallyPrecedes(minimum) else {
+            let required = minimum.map(String.init).joined(separator: ".")
+            throw DeckError("Update \(account.provider.name) to \(required) or newer for automatic usage.")
+        }
     }
 
     typealias Object = [String: Any]
