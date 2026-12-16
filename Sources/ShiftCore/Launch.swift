@@ -16,6 +16,10 @@ public enum Launch {
         let task = "Role: \(role.rawValue)\n\n\(prompt)"
         if actualDesktop, account.provider == .codex || account.provider == .antigravity {
             try open(draftURL(provider: account.provider, task: pasteManually ? " " : task, path: path))
+        } else if actualDesktop, let app = desktopApplication(for: account) {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.createsNewApplicationInstance = true
+            _ = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
         } else if actualDesktop {
             let binary = try Commands.binary(account)
             try await Task.detached {
@@ -26,6 +30,16 @@ public enum Launch {
             try terminal(account, arguments: ["--", task], path: path)
         }
         return Handoff(account: account, role: role, title: title, directory: path, desktop: actualDesktop)
+    }
+
+    public static func desktopApplication(for account: Account, home: URL = .homeDirectory) -> URL? {
+        guard account.provider == .claude else { return nil }
+        if let path = account.desktopAppPath, !path.isEmpty {
+            return URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        guard account.id == "claude-b" else { return nil }
+        let existing = home.appending(path: "Applications/Claude (Account 2).app", directoryHint: .isDirectory)
+        return FileManager.default.fileExists(atPath: existing.path) ? existing : nil
     }
 
     static func draftURL(provider: Provider, task: String, path: String) -> URL? {
@@ -72,6 +86,9 @@ public enum Launch {
             guard UUID(uuidString: reference) != nil else { throw DeckError("Enter a Codex thread UUID.") }
             try open(URL(string: "codex://threads/\(reference)"))
         case (.claude, true):
+            if desktopApplication(for: account) != nil {
+                throw DeckError("Open this Claude launcher and select the local session there, or save its web session link.")
+            }
             let binary = try Commands.binary(account)
             let directory = URL(fileURLWithPath: handoff.directory)
             try await Task.detached {

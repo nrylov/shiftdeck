@@ -35,6 +35,7 @@ public struct Account: Codable, Identifiable, Equatable, Sendable {
     public var ceiling: Int { stopAt ?? 85 }
     public var binary: String = ""
     public var configDirectory: String = ""
+    public var desktopAppPath: String?
 
     public init(id: String, provider: Provider, name: String, plan: String, enabled: Bool = true, configDirectory: String = "") {
         self.id = id

@@ -63,7 +63,9 @@ The launch agent checks whether a refresh is due every 15 minutes. It runs in th
 | Muse Code | `muse usage --json` when the server returns an allowance | Interactive terminal |
 | Grok Build | `grok usage --json` when the local client has plan data | Interactive terminal. Enable the account when you use it. |
 
-To connect the second Claude account, use **Accounts → Claude · Secondary → Edit → Sign in via CLI** or set a separate configuration directory yourself. The built-in secondary directory is `~/.config/shiftdeck/claude-secondary`. From an SSH login:
+If `~/Applications/Claude (Account 2).app` exists, Shiftdeck uses that launcher for the secondary Claude account. You can also select an app under **Accounts → Edit → Choose app…**. The launcher opens its own Code tab, where you select the workspace and paste the copied prompt.
+
+For independent quota polling and SSH runs, use **Accounts → Claude · Secondary → Edit → Sign in via CLI** or set a separate configuration directory yourself. The built-in secondary directory is `~/.config/shiftdeck/claude-secondary`. From an SSH login:
 
 ```sh
 CLAUDE_CONFIG_DIR="$HOME/.config/shiftdeck/claude-secondary" claude auth login

@@ -12,7 +12,8 @@ struct ShiftCoreTests {
         try checks.testClaudeUsageAndResetNearNewYear()
         try checks.testUsagePayloadsAndDeepLinkValidation()
         try checks.testStoreKeepsBookmarksAndManualUpdates()
-        print("7 Shiftdeck checks passed.")
+        try checks.testSecondaryClaudeLauncher()
+        print("8 Shiftdeck checks passed.")
     }
 
     func check(_ condition: @autoclosure () -> Bool, line: UInt = #line) {
@@ -91,6 +92,18 @@ struct ShiftCoreTests {
         check(draft.absoluteString.contains("C%2B%2B"))
         check(draft.absoluteString.contains("a%2Bb"))
         check((try? Launch.bookmark("file:///tmp/test.command")) == nil)
+    }
+
+    func testSecondaryClaudeLauncher() throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let discovered = home.appending(path: "Applications/Claude (Account 2).app", directoryHint: .isDirectory)
+        var account = Deck().accounts[2]
+        check(Launch.desktopApplication(for: account, home: home) == nil)
+        try FileManager.default.createDirectory(at: discovered, withIntermediateDirectories: true)
+        equal(Launch.desktopApplication(for: account, home: home)?.path, discovered.path)
+        account.desktopAppPath = "/Applications/Claude (Research).app"
+        equal(Launch.desktopApplication(for: account, home: home)?.path, "/Applications/Claude (Research).app")
     }
 
     func testStoreKeepsBookmarksAndManualUpdates() throws {

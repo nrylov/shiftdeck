@@ -58,7 +58,7 @@ struct Compose: View {
     private var desktop: Bool {
         guard let account else { return false }
         return account.provider.desktop && surface != "terminal"
-            && (surface == "desktop" || account.configDirectory.isEmpty)
+            && (surface == "desktop" || account.configDirectory.isEmpty || Launch.desktopApplication(for: account) != nil)
     }
 
     var body: some View {
@@ -156,7 +156,11 @@ struct Compose: View {
         var notes = [choice.isEmpty ? recommendation?.reason ?? "" : "Manual account selection"]
         if desktop {
             notes.append("Confirm the signed-in account in the provider app.")
-            if account.provider == .antigravity { notes.append("Select the workspace in Antigravity.") }
+            if let app = Launch.desktopApplication(for: account) {
+                notes.append("Opens \(app.deletingPathExtension().lastPathComponent). Select the workspace in its Code tab.")
+            } else if account.provider == .antigravity {
+                notes.append("Select the workspace in Antigravity.")
+            }
             if usesClipboard(account) { notes.append("The prompt will be copied for you to paste.") }
         } else if !account.provider.desktop && surface == "desktop" {
             notes.append("\(account.provider.name) opens in Terminal.")
@@ -209,6 +213,20 @@ struct AccountForm: View {
             if account.provider == .claude {
                 TextField("Claude config directory (default if empty)", text: $account.configDirectory)
                     .textFieldStyle(.roundedBorder)
+                HStack {
+                    TextField(Launch.desktopApplication(for: account)?.path ?? "Desktop app path (optional)",
+                              text: Binding(get: { account.desktopAppPath ?? "" }, set: { account.desktopAppPath = $0 }))
+                        .textFieldStyle(.roundedBorder)
+                    Button("Choose app…") {
+                        let picker = NSOpenPanel()
+                        picker.allowedContentTypes = [.applicationBundle]
+                        if picker.runModal() == .OK { account.desktopAppPath = picker.url?.path }
+                    }
+                }
+                if let app = Launch.desktopApplication(for: account) {
+                    Text("Desktop handoffs open \(app.deletingPathExtension().lastPathComponent). CLI usage uses the config directory above.")
+                        .font(.caption).foregroundStyle(muted)
+                }
             }
             Stepper("Stop routing at \(account.ceiling)% used", value: Binding(get: { account.ceiling },
                 set: { account.stopAt = $0 }), in: 1...100)
@@ -223,6 +241,13 @@ struct AccountForm: View {
                 Button("Save") {
                     model.save { deck in
                         if account.provider == .claude {
+                            if let appPath = account.desktopAppPath, !appPath.isEmpty {
+                                let path = (appPath as NSString).expandingTildeInPath
+                                guard path.hasPrefix("/"), path.hasSuffix(".app"),
+                                      let bundle = Bundle(path: path), bundle.executableURL != nil else {
+                                    throw DeckError("Choose an installed macOS application bundle.")
+                                }
+                            }
                             let path = normalizedProfile(account)
                             if deck.accounts.contains(where: { $0.id != account.id && $0.provider == .claude && normalizedProfile($0) == path }) {
                                 throw DeckError("Give each Claude account a different configuration directory.")
