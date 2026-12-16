@@ -3,7 +3,7 @@ import ShiftCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-private struct SheetFrame<Content: View>: View {
+struct SheetFrame<Content: View>: View {
     let title: String
     let subtitle: String
     var width: CGFloat = 550
@@ -24,6 +24,7 @@ private struct SheetFrame<Content: View>: View {
 struct Compose: View {
     @ObservedObject var model: Dashboard
     let prior: Handoff?
+    var queuedTask: DevelopmentTask? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var role: Role = .implementer
     @State private var author: Provider?
@@ -32,20 +33,34 @@ struct Compose: View {
     @State private var task = ""
     @State private var notes = ""
     @State private var notesFile: URL?
+    @State private var showHandoff = false
     @State private var choice = ""
     @State private var forceSwitch = false
     @State private var surface = "preferred"
+    @State private var modelID = ""
+    @State private var effort: Effort?
+    @State private var availableModels: [String] = []
+    @State private var loadingModels = false
+    @State private var modelLookup: String?
     @State private var working = false
     @State private var error: String?
     @State private var copied = false
 
     private var recommendation: Route? {
-        model.deck.route(role, avoiding: author, keeping: prior?.account.id, forceSwitch: forceSwitch)
+        if let queuedTask, role == queuedTask.role, author == nil {
+            return model.deck.taskAssignments()[queuedTask.id]
+        }
+        return model.deck.route(role, avoiding: author, keeping: prior?.account.id, forceSwitch: forceSwitch)
+    }
+
+    private var excludedAuthor: Provider? {
+        if role != .reviewer { return nil }
+        return author ?? queuedTask.flatMap { model.deck.authorProvider(for: $0) }
     }
 
     private var account: Account? {
         choice.isEmpty ? recommendation?.account : model.deck.accounts.first {
-            $0.id == choice && $0.enabled && (role != .reviewer || $0.provider != author)
+            $0.id == choice && $0.enabled && $0.provider != excludedAuthor
         }
     }
 
@@ -56,26 +71,21 @@ struct Compose: View {
         return task
     }
 
+    private var options: SessionOptions { SessionOptions(model: modelID, effort: effort) }
+
     private var desktop: Bool {
         guard let account else { return false }
         return account.provider.desktop && surface != "terminal"
-            && (surface == "desktop" || account.configDirectory.isEmpty || Launch.desktopApplication(for: account) != nil)
+            && (surface == "desktop" || (!options.isConfigured
+                && (account.configDirectory.isEmpty || Launch.desktopApplication(for: account) != nil)))
     }
 
     var body: some View {
-        SheetFrame(title: prior == nil ? "New handoff" : "Continue work",
+        SheetFrame(title: prior == nil ? "New session" : "Continue work",
                    subtitle: prior.map { "From \($0.title) · \($0.account.name)" }
-                   ?? "Choose a workspace and route work to a subscription.", width: 680) {
+                   ?? "Choose a project and start a coding session.", width: 700) {
             TextField("Task title", text: $title).textFieldStyle(.roundedBorder)
-            HStack {
-                TextField("Workspace folder on \(Host.current().localizedName ?? "this Mac")", text: $folder).textFieldStyle(.roundedBorder)
-                Button("Choose…") {
-                    let panel = NSOpenPanel()
-                    panel.canChooseDirectories = true
-                    panel.canChooseFiles = false
-                    if panel.runModal() == .OK { folder = panel.url?.path ?? "" }
-                }
-            }
+            ProjectInput(model: model, path: $folder)
             HStack {
                 Picker("Role", selection: $role) {
                     ForEach(Role.allCases) { Text($0.rawValue).tag($0) }
@@ -90,13 +100,12 @@ struct Compose: View {
                 if prior != nil { Toggle("Switch now", isOn: $forceSwitch).toggleStyle(.switch) }
             }
             VStack(alignment: .leading, spacing: 6) {
-                Text("Next task").font(.subheadline.weight(.semibold))
+                Text(prior == nil ? "Prompt" : "Next task").font(.subheadline.weight(.semibold))
                 TextEditor(text: $task).font(.body).frame(height: 75).padding(3)
                     .background(ink, in: RoundedRectangle(cornerRadius: 7))
             }
-            VStack(alignment: .leading, spacing: 6) {
+            DisclosureGroup("Handoff notes", isExpanded: $showHandoff) {
                 HStack {
-                    Text("Handoff notes").font(.subheadline.weight(.semibold))
                     Spacer()
                     Button("Copy wrap-up request") {
                         copy("Write a concise Markdown handoff covering these sections. Include exact file paths, decisions, verification results, and the first pending step.\n\n" + Continuation.template)
@@ -120,7 +129,7 @@ struct Compose: View {
             HStack {
                 Picker("Account", selection: $choice) {
                     Text(recommendation.map { "Auto · \($0.account.name)" } ?? "Auto · no eligible reading").tag("")
-                    ForEach(model.deck.accounts.filter { $0.enabled && (role != .reviewer || $0.provider != author) }) {
+                    ForEach(model.deck.accounts.filter { $0.enabled && $0.provider != excludedAuthor }) {
                         Text($0.name).tag($0.id)
                     }
                 }
@@ -131,6 +140,25 @@ struct Compose: View {
                 }.fixedSize()
             }
             if let account {
+                HStack(spacing: 9) {
+                    TextField("Model ID or alias (provider default)", text: $modelID).textFieldStyle(.roundedBorder)
+                    if !availableModels.isEmpty {
+                        Menu("Models") {
+                            Button("Provider default") { modelID = "" }
+                            ForEach(availableModels, id: \.self) { id in Button(id) { modelID = id } }
+                        }.fixedSize()
+                    } else if [.codex, .claude, .antigravity].contains(account.provider) {
+                        Button(loadingModels ? "Loading…" : "Browse models") { loadModels(account) }
+                            .disabled(loadingModels)
+                    }
+                    Picker("Effort", selection: $effort) {
+                        Text("Provider default").tag(nil as Effort?)
+                        ForEach(Effort.supported(by: account.provider), id: \.self) { value in Text(value.label).tag(Optional(value)) }
+                    }.fixedSize()
+                }
+                if let modelLookup { Text(modelLookup).font(.caption).foregroundStyle(muted) }
+            }
+            if let account {
                 Text(detail(account)).font(.caption).foregroundStyle(muted).fixedSize(horizontal: false, vertical: true)
             }
             if let error { Text(error).foregroundStyle(.orange).font(.caption) }
@@ -139,23 +167,39 @@ struct Compose: View {
                 Spacer()
                 Button(copied ? "Copied" : "Copy prompt") { copy(prompt); copied = true }
                     .disabled(task.isEmpty && notes.isEmpty)
-                Button(working ? "Opening…" : desktop ? "Open desktop" : "Open Terminal") { launch() }
+                Button(working ? "Opening…" : desktop ? "Open desktop draft" : "Start in Terminal") { launch() }
                     .buttonStyle(DeckPrimaryButton())
-                    .disabled(account == nil || working || (task.isEmpty && notes.isEmpty))
+                    .disabled(account == nil || working || folder.isEmpty || (task.isEmpty && notes.isEmpty))
             }
         }.onAppear {
             if let prior {
                 role = prior.role
                 title = prior.title
                 folder = prior.directory
+                modelID = prior.options?.model ?? ""
+                effort = prior.options?.effort
+                showHandoff = true
+            } else if let queuedTask {
+                title = queuedTask.title
+                task = queuedTask.prompt
+                folder = queuedTask.project.path
+                role = queuedTask.role
             }
             findNotes()
         }.onChange(of: folder) { _, _ in findNotes() }
             .onChange(of: role) { _, newRole in
             choice = ""
-            if newRole == .reviewer { author = prior?.account.provider ?? model.deck.route(.implementer)?.account.provider }
+            if newRole == .reviewer && queuedTask == nil { author = prior?.account.provider ?? model.deck.route(.implementer)?.account.provider }
         }
             .onChange(of: author) { _, _ in choice = "" }
+            .onChange(of: account?.id) { previous, next in
+                availableModels = []
+                modelLookup = nil
+                if previous != nil && previous != next {
+                    modelID = ""
+                    effort = nil
+                }
+            }
             .onChange(of: forceSwitch) { _, _ in choice = "" }
     }
 
@@ -170,12 +214,15 @@ struct Compose: View {
         var notes = [choice.isEmpty ? recommendation?.reason ?? "" : "Manual account selection"]
         if desktop {
             notes.append("Confirm the signed-in account in the provider app.")
+            if options.isConfigured { notes.append("Set the requested model and effort in the desktop composer before sending.") }
             if let app = Launch.desktopApplication(for: account) {
                 notes.append("Opens \(app.deletingPathExtension().lastPathComponent). Select the workspace in its Code tab.")
             } else if account.provider == .antigravity {
                 notes.append("Select the workspace in Antigravity.")
             }
             if usesClipboard(account) { notes.append("The prompt will be copied for you to paste.") }
+        } else if options.isConfigured {
+            notes.append("Terminal applies the selected model and effort.")
         } else if !account.provider.desktop && surface == "desktop" {
             notes.append("\(account.provider.name) opens in Terminal.")
         }
@@ -191,26 +238,75 @@ struct Compose: View {
         NSPasteboard.general.setString(text, forType: .string)
     }
 
+    private func loadModels(_ account: Account) {
+        if model.demo && account.provider != .claude {
+            modelLookup = "Switch to live data to query this provider’s model list."
+            return
+        }
+        loadingModels = true
+        modelLookup = nil
+        Task {
+            defer { loadingModels = false }
+            do {
+                let models = try await Task.detached { try SessionOptions.availableModels(account) }.value
+                if self.account?.id == account.id {
+                    availableModels = models
+                    if models.isEmpty { modelLookup = "Enter a model ID from the provider." }
+                }
+            } catch {
+                if self.account?.id == account.id { modelLookup = error.localizedDescription }
+            }
+        }
+    }
+
     private func launch() {
-        guard let account else { return }
-        if model.demo { error = "Open Shiftdeck without --demo to launch a real session."; return }
+        guard let account, !working else { return }
+        if model.demo { error = "Switch to live data to launch a real session."; return }
         working = true
         error = nil
         Task {
             defer { working = false }
+            var claimed = false
+            var opened = false
             do {
+                if let queuedTask {
+                    try model.write { try $0.claim(queuedTask.id, accountID: account.id, role: role) }
+                    claimed = true
+                }
                 let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
                 let clipboard = usesClipboard(account)
+                let firstWords = String(task.split(whereSeparator: \.isWhitespace).prefix(9).joined(separator: " ").prefix(100))
+                let sessionName = name.isEmpty ? (firstWords.isEmpty ? "Untitled session" : firstWords) : name
                 let session = try await Launch.start(account: account, role: role,
-                    title: name.isEmpty ? role.rawValue : name,
-                    prompt: prompt, directory: folder, desktop: desktop, pasteManually: clipboard)
+                    title: sessionName,
+                    prompt: prompt, directory: folder, desktop: desktop, pasteManually: clipboard, options: options)
+                opened = true
                 if clipboard { copy("Role: \(role.rawValue)\n\n" + prompt) }
-                model.save { $0.handoffs.append(session) }
-                model.notice = clipboard ? "Prompt copied" : "Handoff opened"
+                try model.write { deck in
+                    deck.remember(folder)
+                    deck.handoffs.append(session)
+                    if let queuedTask {
+                        deck.updateTask(queuedTask.id) {
+                            $0.phase = .opened
+                            $0.launchedSession = session.id
+                            $0.title = session.title
+                            $0.role = session.role
+                            $0.prompt = task
+                            if let project = WorkspaceProject(path: session.directory) { $0.project = project }
+                        }
+                    }
+                }
+                model.notice = clipboard ? "Prompt copied" : desktop ? "Session draft opened" : "Session opened"
                 dismiss()
-            } catch { self.error = error.localizedDescription }
+            } catch {
+                if claimed && !opened, let queuedTask {
+                    model.save { $0.updateTask(queuedTask.id) { $0.phase = .queued; $0.accountID = nil } }
+                }
+                self.error = opened ? "The provider opened the session, but Shiftdeck couldn’t save its record." : error.localizedDescription
+            }
         }
     }
+
 }
 
 struct AccountForm: View {
@@ -282,10 +378,12 @@ struct AccountForm: View {
                 Button("Cancel", role: .cancel) { dismiss() }
                 Spacer()
                 Button(account.provider == .claude ? "Connect Claude Code…" : "Sign in via CLI") {
-                    do {
-                        try Launch.signIn(account, email: emailHint.trimmingCharacters(in: .whitespacesAndNewlines))
-                        error = nil
-                    } catch { self.error = error.localizedDescription }
+                    Task {
+                        do {
+                            try await Launch.signIn(account, email: emailHint.trimmingCharacters(in: .whitespacesAndNewlines))
+                            error = nil
+                        } catch { self.error = error.localizedDescription }
+                    }
                 }.disabled(model.demo)
                 Button("Save") {
                     model.save { deck in

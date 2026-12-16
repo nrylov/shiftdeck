@@ -4,7 +4,8 @@ import Foundation
 public enum Launch {
     @MainActor
     public static func start(account: Account, role: Role, title: String, prompt: String,
-                             directory: String, desktop: Bool, pasteManually: Bool = false) async throws -> Handoff {
+                             directory: String, desktop: Bool, pasteManually: Bool = false,
+                             options: SessionOptions = .init()) async throws -> Handoff {
         let path = (directory as NSString).expandingTildeInPath
         var isDirectory: ObjCBool = false
         guard path.hasPrefix("/"), FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
@@ -13,6 +14,7 @@ public enum Launch {
               !prompt.contains("\u{0}") else { throw DeckError("Write a valid task prompt.") }
 
         let actualDesktop = desktop && account.provider.desktop
+        if !actualDesktop && prompt.utf8.count > 95_000 { throw DeckError("Keep terminal prompts under 95 KB.") }
         let task = "Role: \(role.rawValue)\n\n\(prompt)"
         if actualDesktop, let app = desktopApplication(for: account) {
             let configuration = NSWorkspace.OpenConfiguration()
@@ -21,9 +23,11 @@ public enum Launch {
         } else if actualDesktop {
             try open(draftURL(provider: account.provider, task: pasteManually ? " " : task, path: path))
         } else {
-            try terminal(account, arguments: ["--", task], path: path)
+            try await terminal(account, arguments: options.arguments(for: account.provider, prompt: task), path: path)
         }
-        return Handoff(account: account, role: role, title: title, directory: path, desktop: actualDesktop)
+        var session = Handoff(account: account, role: role, title: title, directory: path, desktop: actualDesktop)
+        if !actualDesktop && options.isConfigured { session.options = options }
+        return session
     }
 
     public static func desktopApplication(for account: Account, home: URL = .homeDirectory) -> URL? {
@@ -110,17 +114,17 @@ public enum Launch {
             }
             _ = try await NSWorkspace.shared.openApplication(at: app, configuration: .init())
         case (.antigravity, false):
-            try terminal(account, arguments: ["--conversation", reference], path: workspace(handoff))
+            try await terminal(account, arguments: ["--conversation", reference], path: workspace(handoff))
         case (.claude, false), (.grok, _):
-            try terminal(account, arguments: ["--resume", reference], path: workspace(handoff))
+            try await terminal(account, arguments: ["--resume", reference], path: workspace(handoff))
         case (.codex, false), (.muse, _):
             let verb = account.provider == .muse && handoff.attachInTerminal == true ? "attach" : "resume"
-            try terminal(account, arguments: [verb, reference], path: workspace(handoff))
+            try await terminal(account, arguments: [verb, reference], path: workspace(handoff))
         }
     }
 
     @MainActor
-    public static func signIn(_ account: Account, email: String? = nil) throws {
+    public static func signIn(_ account: Account, email: String? = nil) async throws {
         var arguments = ["login"]
         if account.provider == .claude {
             if account.id == "claude-b" {
@@ -133,7 +137,7 @@ public enum Launch {
             arguments = ["auth", "login", "--claudeai"]
             if let email, !email.isEmpty { arguments += ["--email=\(email)"] }
         }
-        try terminal(account, arguments: arguments, path: FileManager.default.homeDirectoryForCurrentUser.path)
+        try await terminal(account, arguments: arguments, path: FileManager.default.homeDirectoryForCurrentUser.path)
     }
 
     private static func workspace(_ handoff: Handoff) -> String {
@@ -145,7 +149,7 @@ public enum Launch {
     }
 
     @MainActor
-    private static func terminal(_ account: Account, arguments: [String], path: String) throws {
+    private static func terminal(_ account: Account, arguments: [String], path: String) async throws {
         let command = try ([Commands.binary(account)] + arguments).map(quote).joined(separator: " ")
         let dir = FileManager.default.temporaryDirectory.appending(path: "Shiftdeck-\(UUID())")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
@@ -168,9 +172,7 @@ public enum Launch {
             guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else {
                 throw DeckError("Terminal is unavailable.")
             }
-            NSWorkspace.shared.open([script], withApplicationAt: terminal, configuration: .init()) { _, error in
-                if error != nil { try? FileManager.default.removeItem(at: dir) }
-            }
+            _ = try await NSWorkspace.shared.open([script], withApplicationAt: terminal, configuration: .init())
         } catch {
             try? FileManager.default.removeItem(at: dir)
             throw error

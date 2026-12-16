@@ -14,6 +14,29 @@ open dist/Shiftdeck.app
 
 The release is ad hoc signed. You can also build and sign locally with the packaging script. To explore without provider sign-ins, run `open -n dist/Shiftdeck.app --args --demo` or `./dist/shiftdeck watch --demo`.
 
+## Start a development session
+
+Choose **New session** for a coding task in any project. Pick a recent project or add a folder, choose a subscription manually or use the recommended account, and enter a prompt. The optional model ID and effort apply directly when Shiftdeck starts the provider CLI. A desktop draft opens in the provider composer, where you can choose model and effort before sending. **Preferred** uses the CLI when you specify either setting so those choices are applied.
+
+The Studio CLI takes the same settings over SSH:
+
+```sh
+shiftdeck run --workspace /absolute/path/to/repo --account claude-a \
+  --model sonnet --effort high --title "Add tests" --task task.md
+```
+
+## Delegate with the coordinator
+
+Add an individual task or use **Draft plan** to turn a goal into a proposed set of tasks with roles and dependencies. Review and edit the plan before adding it to the queue. Ready tasks are assigned automatically based on quota, role preferences, and how much work Shiftdeck has assigned to each account. Dependent work becomes ready when you mark its prerequisites complete. An independent review excludes the known implementation provider.
+
+**Review & open** lets you adjust an individual assignment. **Dispatch ready…** previews a batch and launches one ready task per available project in Terminal. A project with an opened queue task is available for batch work again after you mark that task complete.
+
+The coordinator can route queued tasks locally without an API key. For plan generation, use **Planner settings** to choose OpenAI, Anthropic, or OpenRouter and enter a model ID and API key. Shiftdeck saves the key in macOS Keychain. **Generate plan** sends the goal you typed to that provider and incurs API usage. Your dispatched coding sessions use their own selected subscription accounts.
+
+- [OpenAI Responses API](https://platform.openai.com/docs/api-reference/responses/create)
+- [Anthropic Messages API](https://platform.claude.com/docs/en/api/messages/create)
+- [OpenRouter Chat Completions](https://openrouter.ai/docs/api/reference/overview)
+
 ## Continue work at a quota cutoff
 
 1. In **Accounts**, set a stop percentage for each subscription. The initial cutoff is 85%. Sign in to each provider's CLI and refresh. You can enter usage manually if a CLI has no reading.

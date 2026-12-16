@@ -83,6 +83,7 @@ public struct Handoff: Codable, Identifiable, Sendable {
     public var desktop: Bool
     public var sessionID: String = ""
     public var attachInTerminal: Bool?
+    public var options: SessionOptions?
 
     public init(account: Account, role: Role, title: String, directory: String, desktop: Bool) {
         self.account = account
@@ -111,6 +112,9 @@ public struct Deck: Codable, Sendable {
     public var history: [String: [Reading]] = [:]
     public var errors: [String: String] = [:]
     public var handoffs: [Handoff] = []
+    public var savedProjects: [WorkspaceProject]?
+    public var developmentTasks: [DevelopmentTask]?
+    public var plannerConfiguration: PlannerConfiguration?
     public var recentSessions: [String: [RecentSession]]?
     public var sessionErrors: [String: String]?
     public var lastRefresh: Date?
@@ -153,7 +157,7 @@ public struct Deck: Codable, Sendable {
         return (quota.used - previous.used) / (latest.date.timeIntervalSince(prior.date) / 3600)
     }
 
-    public func route(_ role: Role, avoiding author: Provider? = nil, keeping current: String? = nil, forceSwitch: Bool = false, now: Date = .now) -> Route? {
+    public func route(_ role: Role, avoiding author: Provider? = nil, keeping current: String? = nil, forceSwitch: Bool = false, loads: [String: Int] = [:], now: Date = .now) -> Route? {
         let ranked = order(for: role)
         let candidates = accounts.filter { $0.enabled && (role != .reviewer || $0.provider != author) }
         let routes = candidates.compactMap { account -> Route? in
@@ -174,8 +178,9 @@ public struct Deck: Codable, Sendable {
             let reason = "\(Int(100 - limiting.used))% left · \(limiting.label)"
                 + (projected >= 100 ? " · projected to hit limit" : "")
                 + (resetBonus > 0 ? " · resets soon" : "")
-            return Route(account: account, reason: reason,
-                         score: 100 - projected - Double(rank) * 6 + resetBonus)
+            let assigned = loads[account.id, default: 0]
+            return Route(account: account, reason: reason + (assigned > 0 ? " · \(assigned) assigned" : ""),
+                         score: 100 - projected - Double(rank) * 6 + resetBonus - Double(assigned) * 24)
         }
         if let current, let held = routes.first(where: { $0.account.id == current }) { return held }
         return routes.max(by: { $0.score < $1.score })

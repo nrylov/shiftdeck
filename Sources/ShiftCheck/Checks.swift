@@ -16,7 +16,10 @@ struct ShiftCoreTests {
         try checks.testDesktopSessionMetadataAndWorkspaceHandoff()
         try checks.testSessionActivityAndReplyTargets()
         try checks.testAntigravityDesktopDatabase()
-        print("11 Shiftdeck checks passed.")
+        try checks.testManualSessionOptions()
+        try checks.testCoordinatorAssignmentsAndBatches()
+        try checks.testPlannerClientsAndDependencies()
+        print("14 Shiftdeck checks passed.")
     }
 
     func check(_ condition: @autoclosure () -> Bool, line: UInt = #line) {
@@ -183,6 +186,72 @@ struct ShiftCoreTests {
         equal(sessions.first?.title, "Desktop chat")
         equal(sessions.first?.directory, "/tmp/project")
         check(sessions.first?.desktop == true)
+    }
+
+    func testManualSessionOptions() throws {
+        let options = SessionOptions(model: "model-name", effort: .high)
+        equal(try options.arguments(for: .codex, prompt: "--literal"), [
+            "--model", "model-name", "-c", "model_reasoning_effort=\"high\"", "--", "--literal"
+        ])
+        equal(try options.arguments(for: .claude, prompt: "task"), ["--model", "model-name", "--effort", "high", "--", "task"])
+        equal(try options.arguments(for: .muse, prompt: "task"), ["--model", "model-name", "--reasoning-effort", "high", "--", "task"])
+        let agy = SessionOptions(model: "gemini-4-neon-low", effort: .high)
+        equal(try agy.arguments(for: .antigravity, prompt: "task"), [
+            "--model", "gemini-4-neon", "--effort", "high", "--prompt-interactive=task"
+        ])
+        check((try? SessionOptions(model: "--unsafe").arguments(for: .grok, prompt: "task")) == nil)
+        equal(SessionOptions.antigravityModelIDs("Fetching available models...\ngemini-4-neon-low\tGemini 4 Neon"), ["gemini-4-neon-low"])
+    }
+
+    func testCoordinatorAssignmentsAndBatches() throws {
+        let project = try unwrap(WorkspaceProject(path: "/tmp/project-a"))
+        let other = try unwrap(WorkspaceProject(path: "/tmp/project-b"))
+        let a = DevelopmentTask(title: "Implement", prompt: "Build feature", project: project, role: .implementer)
+        let b = DevelopmentTask(title: "Additional work", prompt: "Build helper", project: project, role: .implementer)
+        let c = DevelopmentTask(title: "Other project", prompt: "Fix bug", project: other, role: .implementer)
+        let review = DevelopmentTask(title: "Review", prompt: "Review feature", project: project,
+                                     role: .reviewer, prerequisites: [a.id])
+        var deck = Deck()
+        for account in deck.accounts where account.enabled {
+            deck.record(Reading(source: "Fixture", quotas: [Quota("Weekly", used: 25)]), for: account.id)
+        }
+        deck.developmentTasks = [a, b, c, review]
+        let assignments = deck.taskAssignments()
+        check(assignments[a.id]?.account.id != assignments[b.id]?.account.id)
+        check(assignments[review.id] == nil)
+        equal(deck.dispatchCandidates().map(\.id), [a.id, c.id])
+        let account = try unwrap(assignments[a.id]?.account)
+        try deck.claim(a.id, accountID: account.id)
+        equal(deck.dispatchCandidates().map(\.id), [c.id])
+        deck.updateTask(a.id) { $0.phase = .completed }
+        check(deck.isReady(review))
+        check(deck.taskAssignments()[review.id]?.account.provider != account.provider)
+    }
+
+    func testPlannerClientsAndDependencies() throws {
+        let project = try unwrap(WorkspaceProject(path: "/tmp/example"))
+        let fixture = #"{"tasks":[{"title":"Build","prompt":"Implement it","role":"Implementer","dependsOn":[]},{"title":"Check","prompt":"Review it","role":"Independent reviewer","dependsOn":[0]}]}"#
+        let plan = try DevelopmentPlanner.decode(text: fixture, project: project)
+        equal(plan.count, 2)
+        equal(plan[1].prerequisites, [plan[0].id])
+        check((try? DevelopmentPlanner.decode(text: fixture.replacingOccurrences(of: "[0]", with: "[1]"), project: project)) == nil)
+
+        let replies: [(PlannerProvider, [String: Any])] = [
+            (.openAI, ["output": [["type": "message", "content": [["type": "output_text", "text": fixture]]]]]),
+            (.anthropic, ["content": [["type": "text", "text": fixture]]]),
+            (.openRouter, ["choices": [["message": ["content": fixture]]]])
+        ]
+        for (provider, reply) in replies {
+            let request = try DevelopmentPlanner.request(goal: "Do work", configuration: PlannerConfiguration(provider: provider, model: "example-model"), key: "fixture-key")
+            equal(request.url, provider.endpoint)
+            equal(request.httpMethod, "POST")
+            equal(request.value(forHTTPHeaderField: provider == .anthropic ? "x-api-key" : "Authorization"),
+                  provider == .anthropic ? "fixture-key" : "Bearer fixture-key")
+            let body = try unwrap(Usage.json(String(decoding: request.httpBody ?? Data(), as: UTF8.self)))
+            equal(body["model"] as? String, "example-model")
+            let text = try DevelopmentPlanner.responseText(JSONSerialization.data(withJSONObject: reply), provider: provider)
+            equal(text, fixture)
+        }
     }
 
     func testStoreKeepsBookmarksAndManualUpdates() throws {

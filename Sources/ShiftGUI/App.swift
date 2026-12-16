@@ -47,10 +47,13 @@ final class Dashboard: ObservableObject {
         catch { problem = error.localizedDescription }
     }
 
+    func write(_ change: (inout Deck) throws -> Void) throws {
+        if demo { try change(&deck) } else { deck = try store.update(change) }
+    }
+
     func save(_ change: (inout Deck) throws -> Void) {
-        do {
-            if demo { try change(&deck) } else { deck = try store.update(change) }
-        } catch { problem = error.localizedDescription }
+        do { try write(change) }
+        catch { problem = error.localizedDescription }
     }
 
     func refresh(force: Bool = true) async {
@@ -85,11 +88,12 @@ final class Dashboard: ObservableObject {
 }
 
 enum Page: String, CaseIterable {
-    case overview = "Overview", sessions = "Sessions", accounts = "Accounts", routing = "Routing"
+    case overview = "Overview", sessions = "Sessions", coordinator = "Coordinator", accounts = "Accounts", routing = "Routing"
     var icon: String {
         switch self {
         case .overview: "rectangle.grid.2x2"
         case .sessions: "rectangle.stack"
+        case .coordinator: "point.3.connected.trianglepath.dotted"
         case .accounts: "person.crop.circle"
         case .routing: "arrow.triangle.branch"
         }
@@ -121,6 +125,7 @@ struct DashboardView: View {
     @State private var page: Page = .overview
     @State private var compose = false
     @State private var prior: Handoff?
+    @State private var queuedTask: DevelopmentTask?
     @State private var bookmark = false
     @State private var editing: Account?
     @State private var manual: Account?
@@ -149,6 +154,12 @@ struct DashboardView: View {
                         switch page {
                         case .overview: overview
                         case .sessions: sessions
+                        case .coordinator:
+                            CoordinatorView(model: model) { item in
+                                prior = nil
+                                queuedTask = item
+                                compose = true
+                            }
                         case .accounts: accounts
                         case .routing: routing
                         }
@@ -169,7 +180,7 @@ struct DashboardView: View {
         .onChange(of: page) { _, value in
             if value == .sessions, model.deck.recentSessions == nil { Task { await model.scan() } }
         }
-        .sheet(isPresented: $compose) { Compose(model: model, prior: prior) }
+        .sheet(isPresented: $compose) { Compose(model: model, prior: prior, queuedTask: queuedTask) }
         .sheet(isPresented: $bookmark) { BookmarkForm(model: model) }
         .sheet(item: $editing) { AccountForm(model: model, account: $0) }
         .sheet(item: $manual) { ReadingForm(model: model, account: $0) }
@@ -230,8 +241,8 @@ struct DashboardView: View {
             } label: {
                 Label(model.refreshing ? "Checking…" : "Refresh", systemImage: "arrow.clockwise")
             }.disabled(model.refreshing).controlSize(.large)
-            Button { prior = nil; compose = true } label: {
-                Label("New handoff", systemImage: "arrow.turn.up.right")
+            Button { prior = nil; queuedTask = nil; compose = true } label: {
+                Label("New session", systemImage: "plus")
             }.buttonStyle(DeckPrimaryButton())
         }.padding(.horizontal, 28).padding(.top, 22).padding(.bottom, 12)
     }
@@ -332,8 +343,9 @@ struct DashboardView: View {
             ProviderGlyph(provider: session.account.provider)
             VStack(alignment: .leading, spacing: 4) {
                 Text(session.title).fontWeight(.semibold).lineLimit(1).help(session.title)
-                Text([session.account.name, session.directory, session.date.formatted(date: .abbreviated, time: .shortened)]
-                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                let modelSettings = [session.options?.model, session.options?.effort?.label].compactMap { $0 }.filter { !$0.isEmpty }
+                Text(([session.account.name] + modelSettings + [session.directory,
+                    session.date.formatted(date: .abbreviated, time: .shortened)]).filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(muted).lineLimit(1).truncationMode(.middle)
             }
             Spacer()
@@ -344,7 +356,7 @@ struct DashboardView: View {
             Button(session.sessionID.isEmpty ? "Add link or ID" : profileOnly ? "Open profile" : "Open") {
                 if session.sessionID.isEmpty { reference = session } else { model.reopen(session) }
             }
-            Button("Continue…") { prior = session; compose = true }
+            Button("Continue…") { prior = session; queuedTask = nil; compose = true }
             Menu {
                 if recent {
                     Button("Bookmark") {

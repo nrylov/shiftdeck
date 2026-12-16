@@ -24,6 +24,8 @@ Run options
   --role ROLE      Implementer, Independent reviewer, Planner, or Coordinator
   --author VENDOR  Exclude the author's provider for an independent review
   --workspace DIR  Workspace on this host (defaults to the current directory)
+  --model ID       Model ID or alias for the selected provider
+  --effort LEVEL   low, medium, high, xhigh, or max
 
 Use 'ssh -t studio shiftdeck watch' for the Studio dashboard and
 'ssh -t studio shiftdeck run …' to work in an agent TUI on the Studio.
@@ -143,7 +145,7 @@ struct CLI {
         var values: [String: String] = [:]
         var switches = false
         var index = 0
-        let keys = ["--title", "--task", "--handoff", "--from", "--account", "--role", "--author", "--workspace"]
+        let keys = ["--title", "--task", "--handoff", "--from", "--account", "--role", "--author", "--workspace", "--model", "--effort"]
         while index < arguments.count {
             let flag = arguments[index]
             if flag == "--switch" { switches = true; index += 1; continue }
@@ -204,17 +206,25 @@ struct CLI {
         guard !prompt.contains("\u{0}"), prompt.utf8.count < 100_000 else {
             throw DeckError("Keep the combined prompt under 100 KB and remove any null characters.")
         }
+        let effort = values["--effort"].flatMap(Effort.init(rawValue:))
+        if values["--effort"] != nil && effort == nil { throw DeckError("Unknown effort level.") }
+        let options = SessionOptions(model: values["--model"] ?? "", effort: effort)
+        let arguments = try options.arguments(for: account.provider, prompt: prompt)
         let binary = try Commands.binary(account)
         guard FileManager.default.changeCurrentDirectoryPath(workspace.path) else {
             throw DeckError("Could not enter the workspace.")
         }
-        let record = Handoff(account: account, role: role, title: title, directory: workspace.path, desktop: false)
-        try store.update { $0.handoffs.append(record) }
+        var record = Handoff(account: account, role: role, title: title, directory: workspace.path, desktop: false)
+        if options.isConfigured { record.options = options }
+        try store.update { deck in
+            deck.remember(workspace.path)
+            deck.handoffs.append(record)
+        }
         FileHandle.standardError.write(Data(("Opening \(clean(account.name)) on \(Host.current().localizedName ?? "this host")\n").utf8))
         let environment = Commands.environment(account)
         for key in ProcessInfo.processInfo.environment.keys where environment[key] == nil { unsetenv(key) }
         for (key, value) in environment where key != "NO_COLOR" { setenv(key, value, 1) }
-        let args: [UnsafeMutablePointer<CChar>?] = [strdup(binary), strdup("--"), strdup(prompt), nil]
+        let args: [UnsafeMutablePointer<CChar>?] = ([binary] + arguments).map { strdup($0) } + [nil]
         defer { args.forEach { free($0) } }
         let outcome = args.withUnsafeBufferPointer { execv(binary, $0.baseAddress!) }
         if outcome == -1 {
