@@ -9,7 +9,7 @@ Usage
   shiftdeck status [--demo]     Print one snapshot
   shiftdeck refresh [--if-due]  Poll installed subscription CLIs
   shiftdeck pin TITLE URL       Save a provider session link
-  shiftdeck sessions            List saved links and handoffs
+  shiftdeck sessions [--scan]   List recent sessions and saved links
   shiftdeck cutoff ID PERCENT    Update a subscription cutoff
   shiftdeck usage ID PERCENT [LABEL] [RESET-ISO8601]
   shiftdeck run --title TITLE --task FILE [options]
@@ -63,8 +63,16 @@ struct CLI {
             }
             print("Bookmarked \(clean(arguments[1])).")
         case "sessions":
-            for session in try store.read().handoffs.reversed() {
+            let deck = if arguments.contains("--scan") { try await store.refreshSessions() } else { try store.read() }
+            for session in deck.handoffs.reversed() {
                 print("\(clean(session.title))  ·  \(session.account.provider.name)  \(clean(session.sessionID))")
+            }
+            let recent = Sessions.sorted(deck.recentSessions?.values.flatMap { $0 } ?? [])
+            for session in recent where deck.accounts.contains(where: { $0.id == session.accountID && $0.enabled }) {
+                print("\(clean(session.title))  ·  \(session.accountID)  \(clean(session.reference))")
+            }
+            for (account, error) in (deck.sessionErrors ?? [:]).sorted(by: { $0.key < $1.key }) {
+                FileHandle.standardError.write(Data("\(clean(account)): \(clean(error))\n".utf8))
             }
         case "cutoff":
             guard arguments.count == 3, let stop = Int(arguments[2]), (1...100).contains(stop) else {

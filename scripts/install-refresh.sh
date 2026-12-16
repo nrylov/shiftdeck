@@ -21,6 +21,7 @@ trap 'rm -f "$temp"' EXIT
 /usr/bin/plutil -insert ProgramArguments.1 -string refresh "$temp"
 /usr/bin/plutil -insert ProgramArguments.2 -string --if-due "$temp"
 /usr/bin/plutil -insert StartInterval -integer 900 "$temp"
+/usr/bin/plutil -insert RunAtLoad -bool YES "$temp"
 launchctl bootout "$target/$label" 2>/dev/null || true
 mv "$temp" "$plist"
 launchctl bootstrap "$target" "$plist"

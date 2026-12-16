@@ -60,7 +60,7 @@ public struct Store: Sendable {
             for await value in group { values.append(value) }
             return values
         }
-        return try update { current in
+        _ = try update { current in
             current.lastRefresh = Date.now
             for (account, result) in outcomes where current.accounts.contains(account) {
                 if let latest = current.latest(account.id), latest.date > started { continue }
@@ -69,6 +69,41 @@ public struct Store: Sendable {
                 case .failure(let error): current.errors[account.id] = error.localizedDescription
                 }
             }
+        }
+        return try await refreshSessions()
+    }
+
+    public func refreshSessions() async throws -> Deck {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let lock = open(directory.appending(path: ".session-scan").path, O_CREAT | O_RDWR, 0o600)
+        guard lock >= 0 else { throw DeckError("Could not open the session scan lock.") }
+        defer { close(lock) }
+        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { return try read() }
+        defer { flock(lock, LOCK_UN) }
+        let accounts = try read().accounts.filter(\.enabled)
+        let outcomes = await withTaskGroup(of: (Account, Result<[RecentSession], Error>).self) { group in
+            for account in accounts {
+                group.addTask { (account, Result { try Sessions.scan(account) }) }
+            }
+            var rows: [(Account, Result<[RecentSession], Error>)] = []
+            for await row in group { rows.append(row) }
+            return rows
+        }
+        return try update { deck in
+            var recents = deck.recentSessions ?? [:]
+            var errors = deck.sessionErrors ?? [:]
+            for (account, result) in outcomes where deck.accounts.contains(account) {
+                switch result {
+                case .success(let sessions):
+                    recents[account.id] = sessions
+                    errors[account.id] = nil
+                case .failure(let error):
+                    errors[account.id] = error.localizedDescription
+                }
+            }
+            deck.recentSessions = recents
+            deck.sessionErrors = errors
         }
     }
 }

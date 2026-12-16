@@ -18,10 +18,20 @@ The release is ad hoc signed. You can also build and sign locally with the packa
 
 1. In **Accounts**, set a stop percentage for each subscription. The initial cutoff is 85%. Sign in to each provider's CLI and refresh. You can enter usage manually if a CLI has no reading.
 2. Ask the outgoing agent for a Markdown handoff. **Copy wrap-up request** produces a prompt that asks for the branch, work in progress, verification, and the first pending step.
-3. From **Sessions**, pick **Continue…**, load the notes, and describe the next task. Shiftdeck recommends keeping the current account below its cutoff. Choose **Switch now** to ask for a different one or select an account yourself.
+3. From **Sessions**, pick **Continue…** and describe the next task. Shiftdeck loads `.shiftdeck/handoff.md` or `HANDOFF.md` from the workspace when available, and you can also load or paste notes yourself. Shiftdeck recommends keeping the current account below its cutoff. Choose **Switch now** to ask for a different one or select an account yourself.
 4. Open the next session and review the prompt. After the new session starts, save its link or ID in Shiftdeck so you can reopen it later.
 
 Shiftdeck reads the available quota windows and tracks percentage points consumed per hour across observations of the same window. When choosing a new account, it weighs remaining quota, projected two-hour burn, reset proximity, and your preference order for the role. Accounts at or above their cutoff and accounts with expired or stale readings are omitted from automatic selection. An independent review can exclude the author's provider. Handoffs leave existing sessions and their history in their provider apps.
+
+## Discover existing sessions
+
+Open **Sessions** in live mode to find existing sessions and search by title, workspace or account. The regular refresh updates the local inventory alongside usage. **Scan now** refreshes the inventory by itself, as does `shiftdeck sessions --scan`.
+
+- Codex lists recent threads scoped to the machine running Shiftdeck. On the Studio, this includes threads opened from a MacBook through Remote Control. Save a full desktop link when you want to preserve the remote-host address. Shiftdeck matches that bookmark to the local thread by ID.
+- Claude reads the local desktop Code session indexes for the default account and `Claude-Account2`. A custom profile can specify its desktop data directory under **Accounts → Edit**. **Open profile** activates a separate launcher, where you can select the session by title.
+- Antigravity discovers saved conversations when `agy conversations list` is available and resumes them in the CLI. Muse discovers attachable running sessions. Grok integration uses its local session list when enabled.
+
+Imported session metadata stays in the same local store as your bookmarks. Discovery reads IDs, titles, workspace paths and timestamps from provider listings or indexes.
 
 ## Run agents on a headless Mac
 
@@ -45,7 +55,7 @@ shiftdeck run --from codex --switch \
 
 The CLI opens the routed provider TUI in the current terminal. Task and handoff files are read on the Studio. Open the native app on the Studio through Screen Sharing if you want its local desktop handoffs. From the MacBook, a saved Codex Remote Control link opens the same remote thread as long as Codex can reach its registered host. Shiftdeck preserves the link's host query and leaves the host selection for new desktop sessions to the provider.
 
-The app and TUI poll every two hours by default while they're open. For unattended polling after login, put the CLI at a durable path, then run:
+The app and TUI refresh quota and recent sessions every two hours by default while they're open. For unattended polling after login, put the CLI at a durable path, then run:
 
 ```sh
 ./scripts/install-refresh.sh /absolute/path/to/shiftdeck

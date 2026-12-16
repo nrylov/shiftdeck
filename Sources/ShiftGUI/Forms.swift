@@ -31,6 +31,7 @@ struct Compose: View {
     @State private var folder = ""
     @State private var task = ""
     @State private var notes = ""
+    @State private var notesFile: URL?
     @State private var choice = ""
     @State private var forceSwitch = false
     @State private var surface = "preferred"
@@ -104,13 +105,17 @@ struct Compose: View {
                         let picker = NSOpenPanel()
                         picker.allowedContentTypes = [.plainText, UTType(filenameExtension: "md") ?? .plainText]
                         if picker.runModal() == .OK, let url = picker.url {
-                            do { notes = try Continuation.readNotes(at: url) }
+                            do { notes = try Continuation.readNotes(at: url); notesFile = url }
                             catch { self.error = error.localizedDescription }
                         }
                     }
                 }
                 TextEditor(text: $notes).font(.system(.body, design: .monospaced)).frame(height: 92).padding(3)
                     .background(ink, in: RoundedRectangle(cornerRadius: 7))
+                if let notesFile {
+                    Text("Loaded from \(notesFile.lastPathComponent)").font(.caption).foregroundStyle(muted)
+                        .help(notesFile.path)
+                }
             }
             HStack {
                 Picker("Account", selection: $choice) {
@@ -144,12 +149,21 @@ struct Compose: View {
                 title = prior.title
                 folder = prior.directory
             }
-        }.onChange(of: role) { _, newRole in
+            findNotes()
+        }.onChange(of: folder) { _, _ in findNotes() }
+            .onChange(of: role) { _, newRole in
             choice = ""
             if newRole == .reviewer { author = prior?.account.provider ?? model.deck.route(.implementer)?.account.provider }
         }
             .onChange(of: author) { _, _ in choice = "" }
             .onChange(of: forceSwitch) { _, _ in choice = "" }
+    }
+
+    private func findNotes() {
+        guard prior != nil, notes.isEmpty, let source = Continuation.workspaceHandoff(in: folder),
+              let content = try? Continuation.readNotes(at: source) else { return }
+        notes = content
+        notesFile = source
     }
 
     private func detail(_ account: Account) -> String {
@@ -223,6 +237,8 @@ struct AccountForm: View {
                         if picker.runModal() == .OK { account.desktopAppPath = picker.url?.path }
                     }
                 }
+                TextField("Desktop data directory (optional)", text: Binding(get: { account.desktopDataDirectory ?? "" },
+                          set: { account.desktopDataDirectory = $0 })).textFieldStyle(.roundedBorder)
                 if let app = Launch.desktopApplication(for: account) {
                     Text("Desktop handoffs open \(app.deletingPathExtension().lastPathComponent). CLI usage uses the config directory above.")
                         .font(.caption).foregroundStyle(muted)

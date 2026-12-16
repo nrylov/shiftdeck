@@ -25,6 +25,16 @@ public enum Continuation {
     ## First pending step and any blockers
     """
 
+    public static func workspaceHandoff(in path: String) -> URL? {
+        let path = (path as NSString).expandingTildeInPath
+        guard path.hasPrefix("/") else { return nil }
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        let candidates = [folder.appending(path: ".shiftdeck/handoff.md"), folder.appending(path: "HANDOFF.md")]
+        return candidates.first { url in
+            (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }
+    }
+
     public static func readNotes(at url: URL) throws -> String {
         let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard size <= 256_000 else { throw DeckError("Choose a handoff document under 256 KB.") }

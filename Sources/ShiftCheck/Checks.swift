@@ -13,7 +13,8 @@ struct ShiftCoreTests {
         try checks.testUsagePayloadsAndDeepLinkValidation()
         try checks.testStoreKeepsBookmarksAndManualUpdates()
         try checks.testSecondaryClaudeLauncher()
-        print("8 Shiftdeck checks passed.")
+        try checks.testDesktopSessionMetadataAndWorkspaceHandoff()
+        print("9 Shiftdeck checks passed.")
     }
 
     func check(_ condition: @autoclosure () -> Bool, line: UInt = #line) {
@@ -104,6 +105,29 @@ struct ShiftCoreTests {
         equal(Launch.desktopApplication(for: account, home: home)?.path, discovered.path)
         account.desktopAppPath = "/Applications/Claude (Research).app"
         equal(Launch.desktopApplication(for: account, home: home)?.path, "/Applications/Claude (Research).app")
+    }
+
+    func testDesktopSessionMetadataAndWorkspaceHandoff() throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let index = home.appending(path: "Library/Application Support/Claude-Account2/claude-code-sessions/account/org")
+        try FileManager.default.createDirectory(at: index, withIntermediateDirectories: true)
+        let id = "local_00000000-0000-4000-8000-000000000001"
+        let record = ["sessionId": id, "title": "Recent project", "cwd": "/tmp/work", "lastActivityAt": 1797896051000] as [String: Any]
+        try JSONSerialization.data(withJSONObject: record).write(to: index.appending(path: id + ".json"))
+        var archived = record
+        archived["isArchived"] = true
+        try JSONSerialization.data(withJSONObject: archived).write(to: index.appending(path: "local_archived.json"))
+        let rows = try Sessions.claude(Deck().accounts[2], home: home)
+        equal(rows.count, 1)
+        equal(rows.first?.reference, "claude://claude.ai/epitaxy/" + id)
+        equal(rows.first?.updated, Date(timeIntervalSince1970: 1797896051))
+        let notes = home.appending(path: "HANDOFF.md")
+        try Data("Next step".utf8).write(to: notes)
+        equal(Continuation.workspaceHandoff(in: home.path)?.path, notes.path)
+        let agy = Sessions.antigravityRows("00000000-0000-4000-8000-000000000001   81.3 MB  2026-11-20 14:30  idle  Queue work",
+                                           account: Deck().accounts[3])
+        equal(agy.first?.title, "Queue work")
     }
 
     func testStoreKeepsBookmarksAndManualUpdates() throws {

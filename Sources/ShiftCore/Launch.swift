@@ -63,6 +63,10 @@ public enum Launch {
         if url.scheme == "https", url.host == "antigravity.google.com", !url.path.isEmpty {
             return .antigravity
         }
+        if url.scheme == "claude", url.host == "claude.ai", url.path.hasPrefix("/epitaxy/local_"),
+           UUID(uuidString: String(url.path.dropFirst("/epitaxy/local_".count))) != nil {
+            return .claude
+        }
         if url.scheme == "https", url.host == "claude.ai", url.path.hasPrefix("/code/"), url.path.count > 6 {
             return .claude
         }
@@ -75,6 +79,12 @@ public enum Launch {
         let account = handoff.account
         if reference.contains("://") {
             _ = try bookmark(reference)
+            if reference.hasPrefix("claude://"), let app = desktopApplication(for: account) {
+                let config = NSWorkspace.OpenConfiguration()
+                config.createsNewApplicationInstance = true
+                _ = try await NSWorkspace.shared.openApplication(at: app, configuration: config)
+                return
+            }
             try open(URL(string: reference))
             return
         }
@@ -95,11 +105,12 @@ public enum Launch {
                 _ = try Commands.run(binary, ["--desktop", "--resume", reference], account: account, directory: directory)
             }.value
         case (.antigravity, _):
-            throw DeckError("Paste the Antigravity web session link.")
+            try terminal(account, arguments: ["--conversation", reference], path: workspace(handoff))
         case (.claude, false), (.grok, _):
-            try terminal(account, arguments: ["--resume", reference], path: handoff.directory)
+            try terminal(account, arguments: ["--resume", reference], path: workspace(handoff))
         case (.codex, false), (.muse, _):
-            try terminal(account, arguments: ["resume", reference], path: handoff.directory)
+            let verb = account.provider == .muse && handoff.directory.isEmpty ? "attach" : "resume"
+            try terminal(account, arguments: [verb, reference], path: workspace(handoff))
         }
     }
 
@@ -107,6 +118,10 @@ public enum Launch {
     public static func signIn(_ account: Account) throws {
         let arguments = account.provider == .claude ? ["auth", "login"] : (account.provider == .antigravity ? [] : ["login"])
         try terminal(account, arguments: arguments, path: FileManager.default.homeDirectoryForCurrentUser.path)
+    }
+
+    private static func workspace(_ handoff: Handoff) -> String {
+        handoff.directory.isEmpty ? FileManager.default.homeDirectoryForCurrentUser.path : handoff.directory
     }
 
     private static func quote(_ text: String) -> String {

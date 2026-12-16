@@ -36,6 +36,7 @@ public struct Account: Codable, Identifiable, Equatable, Sendable {
     public var binary: String = ""
     public var configDirectory: String = ""
     public var desktopAppPath: String?
+    public var desktopDataDirectory: String?
 
     public init(id: String, provider: Provider, name: String, plan: String, enabled: Bool = true, configDirectory: String = "") {
         self.id = id
@@ -109,6 +110,8 @@ public struct Deck: Codable, Sendable {
     public var history: [String: [Reading]] = [:]
     public var errors: [String: String] = [:]
     public var handoffs: [Handoff] = []
+    public var recentSessions: [String: [RecentSession]]?
+    public var sessionErrors: [String: String]?
     public var lastRefresh: Date?
     public var interval: Int = 120
 

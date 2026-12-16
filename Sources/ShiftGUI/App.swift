@@ -35,7 +35,8 @@ extension Provider {
 @MainActor
 final class Dashboard: ObservableObject {
     let store = Store()
-    let demo = CommandLine.arguments.contains("--demo")
+    @Published var demo = CommandLine.arguments.contains("--demo")
+    @Published var scanning = false
     @Published var deck = Deck()
     @Published var refreshing = false
     @Published var problem: String?
@@ -57,6 +58,21 @@ final class Dashboard: ObservableObject {
         refreshing = true
         defer { refreshing = false }
         do { deck = demo ? .demo() : try await store.refresh(force: force) }
+        catch { problem = error.localizedDescription }
+    }
+
+    func useLiveData() async {
+        demo = false
+        do { deck = try store.read() }
+        catch { problem = error.localizedDescription }
+        await refresh()
+    }
+
+    func scan() async {
+        guard !demo, !scanning, !refreshing else { return }
+        scanning = true
+        defer { scanning = false }
+        do { deck = try await store.refreshSessions() }
         catch { problem = error.localizedDescription }
     }
 
@@ -109,6 +125,8 @@ struct DashboardView: View {
     @State private var editing: Account?
     @State private var manual: Account?
     @State private var reference: Handoff?
+    @State private var sessionSearch = ""
+    @State private var sessionAccount = ""
 
     var body: some View {
         HStack(spacing: 0) {
@@ -116,6 +134,14 @@ struct DashboardView: View {
             Rectangle().fill(rule).frame(width: 1)
             VStack(spacing: 0) {
                 toolbar
+                if model.demo {
+                    HStack {
+                        Label("Demo mode · sample quota readings", systemImage: "eye")
+                        Spacer()
+                        Button("Use live data") { Task { await model.useLiveData() } }
+                    }.font(.caption.weight(.semibold)).foregroundStyle(.black)
+                        .padding(.horizontal, 28).padding(.vertical, 6).background(mint)
+                }
                 Divider().overlay(rule)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 25) {
@@ -138,6 +164,9 @@ struct DashboardView: View {
                 await model.refresh(force: false)
                 try? await Task.sleep(for: .seconds(60))
             }
+        }
+        .onChange(of: page) { _, value in
+            if value == .sessions, model.deck.recentSessions == nil { Task { await model.scan() } }
         }
         .sheet(isPresented: $compose) { Compose(model: model, prior: prior) }
         .sheet(isPresented: $bookmark) { BookmarkForm(model: model) }
@@ -246,33 +275,91 @@ struct DashboardView: View {
                 Spacer()
                 Button { bookmark = true } label: { Label("Bookmark link", systemImage: "bookmark") }
             }
-            if model.deck.handoffs.isEmpty {
-                Label("No session handoffs or bookmarks yet.", systemImage: "rectangle.stack")
-                    .foregroundStyle(muted).padding(28).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(panel, in: RoundedRectangle(cornerRadius: 12))
+            HStack {
+                TextField("Search sessions", text: $sessionSearch).textFieldStyle(.roundedBorder)
+                Picker("Account", selection: $sessionAccount) {
+                    Text("All accounts").tag("")
+                    ForEach(model.deck.accounts.filter(\.enabled)) { Text($0.name).tag($0.id) }
+                }.fixedSize()
+                Button(model.scanning ? "Finding sessions…" : "Scan now") { Task { await model.scan() } }
+                    .disabled(model.demo || model.scanning || model.refreshing)
             }
-            ForEach(model.deck.handoffs.reversed()) { session in
-                HStack(spacing: 12) {
-                    ProviderGlyph(provider: session.account.provider)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(session.title).fontWeight(.semibold)
-                        Text([session.account.name, session.role.rawValue, session.directory].filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.caption).foregroundStyle(muted).lineLimit(1).truncationMode(.middle)
-                    }
-                    Spacer()
-                    Button(session.sessionID.isEmpty ? "Add link or ID" : "Open") {
-                        if session.sessionID.isEmpty { reference = session } else { model.reopen(session) }
-                    }
-                    Button("Continue…") { prior = session; compose = true }
-                    Menu {
-                        Button("Edit link or ID") { reference = session }
-                        Button("Remove from Shiftdeck", role: .destructive) {
-                            model.save { $0.handoffs.removeAll { $0.id == session.id } }
+            let bookmarked = model.deck.handoffs.reversed().filter {
+                matches($0.title, directory: $0.directory, accountID: $0.account.id)
+            }
+            if !bookmarked.isEmpty {
+                Text("Bookmarks and handoffs").font(.headline)
+                ForEach(bookmarked) { session in sessionRow(session, recent: false) }
+            }
+            let sessions = Sessions.sorted(model.deck.recentSessions?.values.flatMap { $0 } ?? []).filter {
+                matches($0.title, directory: $0.directory, accountID: $0.accountID)
+            }
+            Text("Recent on this Mac").font(.headline)
+            if sessions.isEmpty {
+                Text(model.demo ? "Switch to live data to find your sessions." : "No matching provider sessions.")
+                    .foregroundStyle(muted).padding(.vertical, 6)
+            }
+            LazyVStack(spacing: 7) {
+                ForEach(sessions) { session in
+                    if let account = model.deck.accounts.first(where: { $0.id == session.accountID && $0.enabled }) {
+                        let matching = model.deck.handoffs.first {
+                            !$0.sessionID.isEmpty && ($0.sessionID == session.reference
+                                || $0.account.id == session.accountID && account.provider == .codex
+                                && URL(string: $0.sessionID)?.path == URL(string: session.reference)?.path)
                         }
-                    } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
-                }.padding(14).background(panel, in: RoundedRectangle(cornerRadius: 12))
+                        sessionRow(session.handoff(for: account, reference: matching?.sessionID), recent: true)
+                    }
+                }
+            }
+            ForEach(model.deck.accounts.filter { $0.enabled && (sessionAccount.isEmpty || sessionAccount == $0.id) }) { account in
+                if let error = model.deck.sessionErrors?[account.id] {
+                    Text("\(account.name) · \(error)").font(.caption).foregroundStyle(muted)
+                }
             }
         }
+    }
+
+    private func matches(_ title: String, directory: String, accountID: String) -> Bool {
+        (sessionAccount.isEmpty || accountID == sessionAccount) && (sessionSearch.isEmpty
+            || title.localizedCaseInsensitiveContains(sessionSearch)
+            || directory.localizedCaseInsensitiveContains(sessionSearch))
+    }
+
+    private func sessionRow(_ session: Handoff, recent: Bool) -> some View {
+        HStack(spacing: 12) {
+            ProviderGlyph(provider: session.account.provider)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(session.title).fontWeight(.semibold).lineLimit(1).help(session.title)
+                Text([session.account.name, session.directory, session.date.formatted(date: .abbreviated, time: .shortened)]
+                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(muted).lineLimit(1).truncationMode(.middle)
+            }
+            Spacer()
+            let profileOnly = session.sessionID.hasPrefix("claude://") && Launch.desktopApplication(for: session.account) != nil
+            Button(session.sessionID.isEmpty ? "Add link or ID" : profileOnly ? "Open profile" : "Open") {
+                if session.sessionID.isEmpty { reference = session } else { model.reopen(session) }
+            }
+            Button("Continue…") { prior = session; compose = true }
+            Menu {
+                if recent {
+                    Button("Bookmark") {
+                        model.save { deck in
+                            guard !deck.handoffs.contains(where: { $0.sessionID == session.sessionID }) else { return }
+                            deck.handoffs.append(session)
+                        }
+                    }
+                    Button("Copy title") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(session.title, forType: .string)
+                    }
+                } else {
+                    Button("Edit link or ID") { reference = session }
+                    Button("Remove from Shiftdeck", role: .destructive) {
+                        model.save { $0.handoffs.removeAll { $0.id == session.id } }
+                    }
+                }
+            } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
+        }.padding(14).background(panel, in: RoundedRectangle(cornerRadius: 12))
     }
 
     var accounts: some View {
