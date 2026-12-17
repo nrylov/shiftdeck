@@ -8,7 +8,6 @@ struct MuseSessionView: View {
     let handoff: () -> Void
     @State private var showActivity = false
     @State private var follow = true
-    @State private var showChecklist = false
     @State private var providerModels: [AgentModel] = []
 
     var body: some View {
@@ -23,6 +22,7 @@ struct MuseSessionView: View {
                 }
             }
             Divider()
+            SessionProgressView(items: conversation.checklist, work: conversation.progressWork)
             composer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -107,7 +107,7 @@ struct MuseSessionView: View {
                 }
                 Toggle("Follow replies", isOn: $follow).toggleStyle(.switch).controlSize(.small)
                 statusList("Subagents", conversation.workers)
-                statusList("Tasks", conversation.tasks)
+                statusList("Tasks", conversation.liveTasks.map { $0.title + " · " + $0.state })
             }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
         }.frame(width: 218)
     }
@@ -126,23 +126,6 @@ struct MuseSessionView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 9) {
-            if !conversation.checklist.isEmpty {
-                DisclosureGroup(isExpanded: $showChecklist) {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(Array(conversation.checklist.enumerated()), id: \.offset) { _, item in
-                                Label(item.text, systemImage: item.status == "completed" ? "checkmark.circle.fill"
-                                    : item.status == "inProgress" || item.status == "in_progress" ? "circle.lefthalf.filled" : "circle")
-                                    .font(.caption).foregroundStyle(item.status == "completed" ? muted : .primary)
-                            }
-                        }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
-                    }.frame(maxHeight: 140)
-                } label: {
-                    let count = conversation.checklist.filter { $0.status == "completed" }.count
-                    Label("Plan · \(count) of \(conversation.checklist.count) complete", systemImage: "checklist")
-                        .font(.caption.weight(.semibold))
-                }
-            }
             if let problem = conversation.error { Text(problem).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
             if conversation.connected {
                 if !conversation.approvals.isEmpty || !conversation.questions.isEmpty {

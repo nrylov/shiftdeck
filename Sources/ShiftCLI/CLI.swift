@@ -121,6 +121,13 @@ struct CLI {
             let reader = try ActivityReader.connect(handoff)
             let activity = try reader.read()
             print("\(clean(handoff.title)) · \(clean(activity.status))")
+            if let plan = activity.checklist, !plan.isEmpty {
+                print("Plan · \(plan.filter(\.isComplete).count) of \(plan.count) complete")
+                for item in plan {
+                    let mark = item.isComplete ? "✓" : item.isActive ? "◐" : item.status == "cancelled" ? "−" : "○"
+                    print("  \(mark) \(clean(item.isActive ? item.activeText ?? item.text : item.text))")
+                }
+            }
             for row in activity.work.prefix(20) {
                 print("  \(clean(row.kind)) · \(clean(row.state)) · \(clean(row.title))")
             }

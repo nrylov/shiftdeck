@@ -91,7 +91,7 @@ Imported session metadata stays in the same local store as your bookmarks. Disco
 
 ## Work in the session view
 
-Choose **Workspace → Open in Turnspan** to open a conversation in the main window. **Back** returns to your previous view with the same search and filters. The **Activity** button shows available tool and subagent records. Active in-app connections and drafts survive navigation while Turnspan is running.
+Choose **Workspace → Open in Turnspan** to open a conversation in the main window. **Back** returns to your previous view with the same search and filters. The expandable **Plan** panel follows the agent’s checklist and active work above the message composer. The **Activity** button shows additional tool and subagent records. Codex, Muse, and Antigravity CLI can stream live updates when connected. Local Claude, Grok, and desktop session views refresh from available provider records. Active in-app connections and drafts survive navigation while Turnspan is running.
 
 - **Codex.** Choose **Turnspan** under **Open in** for a new session, or **Control here** on an existing thread. Send, steer, interrupt, and decide supported command and file approvals from the conversation. Turnspan connects to the local Codex daemon when available. A thread owned by a separate app-server process may require releasing it in that client first. **Queue follow-up** remains available where Codex accepts it.
 - **Antigravity CLI.** Choose **Turnspan** to start an ACP session, or **Control here** to resume a saved CLI conversation after exiting it in the original terminal. Stream replies, stop the turn, and decide tool permissions. Desktop conversations link back to Antigravity.

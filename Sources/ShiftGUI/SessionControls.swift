@@ -12,8 +12,6 @@ final class SessionControls: ObservableObject {
         let author: String
         var text: String
         var date = Date.now
-        var kind = "Tool"
-        var output: String? = nil
     }
 
     struct Permission: Identifiable {
@@ -36,7 +34,9 @@ final class SessionControls: ObservableObject {
     @Published private(set) var working = false
     @Published private(set) var turnID: String?
     @Published private(set) var messages: [Entry] = []
-    @Published private(set) var tools: [Entry] = []
+    @Published private(set) var tools: [SessionWork] = []
+    @Published private(set) var checklist: [SessionChecklistItem]?
+    @Published private(set) var planNote: String?
     @Published private(set) var permissions: [Permission] = []
     @Published var history: [SessionMessage] = []
     @Published var historyWork: [SessionWork] = []
@@ -124,7 +124,7 @@ final class SessionControls: ObservableObject {
             connected = true
         } catch {
             if let client { disconnect(client) }
-            if !isCodex { messages.removeAll(); tools.removeAll(); streamID = nil }
+            if !isCodex { messages.removeAll(); tools.removeAll(); checklist = nil; planNote = nil; streamID = nil }
             throw error
         }
     }
@@ -144,7 +144,7 @@ final class SessionControls: ObservableObject {
         }
         bridge.onEvent = { [weak self] method, params in self?.receive(method, params) }
         bridge.onRequest = { [weak self] method, params, id in self?.receiveRequest(method, params, id) }
-        let info = ["name": "turnspan", "version": "0.11.0"]
+        let info = ["name": "turnspan", "version": "0.11.1"]
         if isCodex {
             _ = try await bridge.request("initialize", ["clientInfo": info], timeout: 8)
             try bridge.notify("initialized")
@@ -166,6 +166,8 @@ final class SessionControls: ObservableObject {
         disconnect(client)
         messages.removeAll()
         tools.removeAll()
+        checklist = nil
+        planNote = nil
         streamID = nil
     }
 
@@ -269,6 +271,18 @@ final class SessionControls: ObservableObject {
                 working = false
                 permissions.removeAll()
                 if let failure = (turn?["error"] as? Object)?["message"] as? String { error = failure }
+            case "turn/plan/updated":
+                if let plan = SessionChecklistItem.decode(params["plan"], textKey: "step") {
+                    checklist = plan
+                    planNote = params["explanation"] as? String
+                }
+            case "item/plan/delta":
+                if let itemID, let delta = params["delta"] as? String { append(delta, to: itemID, author: "Codex plan") }
+            case "item/commandExecution/outputDelta":
+                if let itemID, let delta = params["delta"] as? String,
+                   let index = tools.firstIndex(where: { $0.id == itemID }) {
+                    tools[index].output = String(((tools[index].output ?? "") + delta).suffix(8_000))
+                }
             case "item/agentMessage/delta":
                 if let itemID, let delta = params["delta"] as? String { append(delta, to: itemID, author: "Codex") }
             case "item/completed", "item/started":
@@ -277,14 +291,23 @@ final class SessionControls: ObservableObject {
                         messages.removeAll { $0.id == itemID && $0.text.isEmpty }
                         if let index = messages.firstIndex(where: { $0.id == itemID }) { messages[index].text = text }
                         else { append(text, to: itemID, author: "Codex") }
-                    } else if ["commandExecution", "fileChange", "mcpToolCall", "collabAgentToolCall"].contains(type) {
+                    } else if type == "plan", method == "item/completed", let text = item["text"] as? String {
+                        if let index = messages.firstIndex(where: { $0.id == itemID }) { messages[index].text = text }
+                        else { append(text, to: itemID, author: "Codex plan") }
+                    } else if ["commandExecution", "fileChange", "mcpToolCall", "collabAgentToolCall", "collabToolCall"].contains(type) {
                         if type == "fileChange", let changes = item["changes"] as? [Object] {
                             filePaths[itemID] = changes.compactMap { $0["path"] as? String }
                         }
                         let kind = type == "collabAgentToolCall" ? "Subagent" : SessionWork.toolKind(type)
                         let files = filePaths[itemID]?.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
                         updateTool(id: itemID, title: item["command"] as? String ?? files ?? item["tool"] as? String ?? kind,
-                                   state: item["status"] as? String, kind: kind, output: item["aggregatedOutput"] as? String)
+                                   state: item["status"] as? String ?? (method == "item/started" ? "Running" : "Completed"),
+                                   kind: kind, output: item["aggregatedOutput"] as? String, durationMs: item["durationMs"] as? Int)
+                        if let children = item["agentsStates"] as? [String: Object] {
+                            for (id, child) in children {
+                                updateTool(id: id, title: child["nickname"] as? String, state: child["status"] as? String, kind: "Subagent")
+                            }
+                        }
                     }
                 }
             case "serverRequest/resolved":
@@ -299,11 +322,13 @@ final class SessionControls: ObservableObject {
                 if author == "You" && working { return }
                 if streamID == nil || messages.last?.author != author { streamID = UUID().uuidString }
                 if let streamID { append(text, to: streamID, author: author) }
+            case "plan":
+                if let plan = SessionChecklistItem.decode(update["entries"], textKey: "content") { checklist = plan }
             case "tool_call", "tool_call_update":
                 if let id = update["toolCallId"] as? String {
                     if update["sessionUpdate"] as? String == "tool_call" { streamID = nil }
-                    updateTool(id: id, title: update["title"] as? String, state: update["status"] as? String,
-                               kind: (update["kind"] as? String).map(SessionWork.toolKind))
+                    let previous = tools.first { $0.id == id }
+                    if let work = SessionWork.acp(update, previous: previous, date: .now) { saveTool(work) }
                 }
             default: break
             }
@@ -315,14 +340,20 @@ final class SessionControls: ObservableObject {
         else { messages.append(Entry(id: id, author: author, text: delta)) }
     }
 
-    private func updateTool(id: String, title: String?, state: String?, kind: String? = nil, output: String? = nil) {
-        if let index = tools.firstIndex(where: { $0.id == id }) {
-            let previous = tools[index]
-            tools[index] = Entry(id: id, author: title ?? previous.author, text: state ?? previous.text,
-                                 date: previous.date, kind: kind ?? previous.kind, output: output.map { String($0.prefix(8_000)) } ?? previous.output)
+    private func updateTool(id: String, title: String?, state: String?, kind: String, output: String? = nil, durationMs: Int? = nil) {
+        let previous = tools.first { $0.id == id }
+        let date = Date.now
+        saveTool(SessionWork(id: id, title: title ?? previous?.title ?? kind, kind: kind,
+            state: state ?? previous?.state ?? "", updated: date, started: previous?.started ?? date,
+            output: output.map { String($0.suffix(8_000)) } ?? previous?.output,
+            durationMs: durationMs ?? previous?.durationMs))
+    }
+
+    private func saveTool(_ work: SessionWork) {
+        if let index = tools.firstIndex(where: { $0.id == work.id }) {
+            tools[index] = work
         } else {
-            tools.insert(Entry(id: id, author: title ?? kind ?? "Tool", text: state ?? "",
-                               kind: kind ?? "Tool", output: output.map { String($0.prefix(8_000)) }), at: 0)
+            tools.insert(work, at: 0)
             if tools.count > 120 { tools.removeLast() }
         }
     }

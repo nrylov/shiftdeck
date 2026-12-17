@@ -25,7 +25,7 @@ public enum Launch {
             try open(draftURL(provider: account.provider, task: pasteManually ? " " : task, path: path))
         } else {
             var arguments = try options.arguments(for: account.provider, prompt: task)
-            if account.provider == .claude {
+            if account.provider == .claude || account.provider == .grok {
                 reference = UUID().uuidString.lowercased()
                 arguments.insert(contentsOf: ["--session-id", reference], at: 0)
             }

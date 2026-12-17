@@ -23,7 +23,7 @@ struct MuseItem: Identifiable {
         revision = item["revision"] as? Int ?? 0
         text = item["text"] as? String ?? item["displayText"] as? String
             ?? item["commandText"] as? String ?? item["message"] as? String ?? ""
-        output = item["visibleOutput"] as? String ?? ""
+        output = museVisibleOutput(item["visibleOutput"] as? String ?? "")
         outputReference = (item["outputRef"] as? MuseClient.Object)?["id"] as? String
         date = (item["recordedAt"] as? String).flatMap { value in
             let formatter = ISO8601DateFormatter()
@@ -136,7 +136,14 @@ final class MuseConversation: ObservableObject, Identifiable {
     @Published private(set) var historyWork: [SessionWork] = []
     @Published private(set) var checklist: [SessionChecklistItem] = []
     @Published private(set) var workers: [String] = []
-    @Published private(set) var tasks: [String] = []
+    @Published private(set) var liveTasks: [SessionWork] = []
+    var progressWork: [SessionWork] {
+        guard connected else { return historyWork }
+        let activity = items.compactMap(\.activity)
+        let itemIDs = Set(activity.map(\.id))
+        return activity + liveTasks.filter { !itemIDs.contains($0.id) }
+    }
+
     @Published private(set) var approvals: [MuseApproval] = []
     @Published private(set) var questions: [MuseQuestionRequest] = []
     @Published var draft: String
@@ -175,7 +182,7 @@ final class MuseConversation: ObservableObject, Identifiable {
                 guard !connected, !connecting else { return }
                 history = snapshot.activity.messages
                 historyWork = snapshot.activity.work
-                checklist = snapshot.activity.checklist ?? []
+                if let plan = snapshot.activity.checklist { checklist = plan }
                 status = terminalOnly ? "Running in Muse Terminal" : snapshot.activity.status
                 return
             }
@@ -187,7 +194,7 @@ final class MuseConversation: ObservableObject, Identifiable {
             guard !connected, !connecting else { return }
             history = activity.messages
             historyWork = activity.work
-            checklist = activity.checklist ?? []
+            if let plan = activity.checklist { checklist = plan }
             status = terminalOnly ? "Running in Muse Terminal" : activity.status
         } catch {
             // A new or recently attached session may not yet be in the saved index.
@@ -227,7 +234,7 @@ final class MuseConversation: ObservableObject, Identifiable {
                     params["modelId"] = model
                 }
             } else {
-                params["history"] = "inline"
+                params["history"] = "snapshot"
             }
             let answer = try await connection.request(isNew ? "session/start" : "session/resume", params, timeout: 35)
             guard let row = answer["session"] as? MuseClient.Object, let cursor = answer["viewCursor"] as? String,
@@ -329,7 +336,7 @@ final class MuseConversation: ObservableObject, Identifiable {
             "sessionId": sessionID, "itemId": item.id, "outputRef": reference, "offsetBytes": 0, "lengthBytes": 48_000
         ])
         guard result["encoding"] as? String != "base64" else { return "Muse returned binary output." }
-        let content = result["content"] as? String ?? item.output
+        let content = museVisibleOutput(result["content"] as? String ?? item.output)
         return result["eof"] as? Bool == false ? content + "\n\n[Output truncated]" : content
     }
 
@@ -379,10 +386,7 @@ final class MuseConversation: ObservableObject, Identifiable {
     }
 
     private func replaceChecklist(_ value: MuseClient.Object) {
-        checklist = (value["items"] as? [MuseClient.Object] ?? []).compactMap { item in
-            guard let text = item["text"] as? String, !text.isEmpty else { return nil }
-            return SessionChecklistItem(text: text, status: item["status"] as? String ?? "pending")
-        }
+        if let plan = SessionChecklistItem.decode(value["items"], textKey: "text") { checklist = plan }
     }
 
     private func addApproval(_ params: MuseClient.Object) {
@@ -415,9 +419,11 @@ final class MuseConversation: ObservableObject, Identifiable {
                     }
                 }
                 if let state = try? await client.request("task/list", ["sessionId": id], timeout: 6) {
-                    self.tasks = (state["tasks"] as? [MuseClient.Object] ?? []).map { row in
+                    self.liveTasks = (state["tasks"] as? [MuseClient.Object] ?? []).compactMap { row in
+                        guard let id = row["taskId"] as? String, row["status"] as? String == "inProgress" else { return nil }
                         let name = row["command"] as? String ?? row["tool"] as? String ?? "Task"
-                        return name + " · " + (row["status"] as? String ?? "Unknown").capitalized
+                        return SessionWork(id: id, title: String(name.prefix(300)),
+                            kind: row["executionMode"] as? String == "foreground" ? "Command" : "Task", state: "Running")
                     }
                 }
                 do { try await Task.sleep(for: .seconds(5)) }

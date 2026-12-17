@@ -40,6 +40,9 @@ struct SessionInspector: View {
                 }
             }
             Divider()
+            SessionProgressView(items: controls.checklist ?? activity.checklist ?? [],
+                                note: controls.checklist == nil ? activity.planNote : controls.planNote,
+                                work: mergedWork)
             composer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -99,13 +102,18 @@ struct SessionInspector: View {
         let historical = TimelineEvent.history(history, work.filter { !liveIDs.contains($0.id) })
         let live = controls.connected ? TimelineEvent.history(
             controls.messages.map { SessionMessage(id: $0.id, author: $0.author, text: $0.text, date: $0.date) },
-            controls.tools.map { SessionWork(id: $0.id, title: $0.author, kind: $0.kind, state: $0.text,
-                                             started: $0.date, output: $0.output) }
+            controls.tools
         ) : []
         let loading = connecting && !controls.connected
         return SessionTimeline(events: historical + live, tint: session.account.provider.tint,
             emptyLabel: loading ? "Reading session…" : demo ? "Use live data to open a session." : "No local messages available for this session.",
             loading: loading, follow: $followLatest)
+    }
+
+    private var mergedWork: [SessionWork] {
+        let live = controls.connected ? controls.tools : []
+        let ids = Set(live.map(\.id))
+        return live + activity.work.filter { !ids.contains($0.id) }
     }
 
     private var activityRail: some View {
@@ -126,17 +134,11 @@ struct SessionInspector: View {
                 }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                     .background(panel, in: RoundedRectangle(cornerRadius: 8))
                 Toggle("Follow latest message", isOn: $followLatest).toggleStyle(.switch).controlSize(.small)
-                let children = activity.work.filter { $0.kind == "Subagent" }
-                let tasks = activity.work.filter { $0.kind != "Subagent" }
+                let children = mergedWork.filter { $0.kind == "Subagent" }
+                let tasks = mergedWork.filter { $0.kind != "Subagent" }
                 if !children.isEmpty { workList("Subagents", children) }
                 if !tasks.isEmpty { workList("Tasks and tools", tasks) }
-                ForEach(controls.tools.prefix(30)) { tool in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(tool.author).font(.caption).lineLimit(3).help(tool.author)
-                        Text(tool.text).font(.caption2).foregroundStyle(muted)
-                    }
-                }
-                if !connecting && activity.work.isEmpty {
+                if !connecting && mergedWork.isEmpty {
                     Text("No task activity in the available records.").font(.caption).foregroundStyle(muted)
                 }
             }.padding(15)
@@ -150,7 +152,7 @@ struct SessionInspector: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(item.title).font(.caption.weight(.medium)).lineLimit(3).help(item.title)
                     Text(item.state).font(.caption2)
-                        .foregroundStyle(["Active recently", "Running", "In Progress"].contains(item.state) ? mint : muted)
+                        .foregroundStyle(item.isActive ? mint : muted)
                 }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
                     .background(panel, in: RoundedRectangle(cornerRadius: 6))
             }
@@ -238,6 +240,15 @@ struct SessionInspector: View {
             .accessibilityLabel("Message \(session.account.provider.name)")
     }
 
+    private func applySnapshot(_ incoming: SessionActivity) {
+        var updated = incoming
+        if incoming.checklist == nil {
+            updated.checklist = activity.checklist
+            updated.planNote = activity.planNote
+        }
+        activity = updated
+    }
+
     private func connect() async {
         connecting = true
         problem = nil
@@ -247,7 +258,7 @@ struct SessionInspector: View {
                 repeat {
                     let remote: HostActivity = try await controls.host.call(.activity(session))
                     guard !Task.isCancelled else { return }
-                    activity = remote.activity
+                    applySnapshot(remote.activity)
                     remoteCanReply = remote.canReply
                     connecting = false
                     try await Task.sleep(for: .seconds(7))
@@ -262,7 +273,7 @@ struct SessionInspector: View {
                 do {
                     let snapshot = try await Task.detached { try source.read() }.value
                     guard !Task.isCancelled else { return }
-                    activity = snapshot
+                    applySnapshot(snapshot)
                     connecting = false
                 } catch {
                     connecting = false

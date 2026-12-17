@@ -26,15 +26,37 @@ public enum Sessions {
         case .claude: return try claude(account)
         case .muse: return try muse(account)
         case .antigravity: return try antigravity(account)
-        case .grok:
-            let output = try Commands.run(try Commands.binary(account), ["sessions", "list", "--all", "--limit", "30"], account: account)
-            return output.split(whereSeparator: \.isNewline).compactMap { line in
-                let parts = line.trimmingCharacters(in: .whitespaces).split(maxSplits: 1, whereSeparator: \.isWhitespace)
-                guard let first = parts.first, let id = uuid(String(first)) else { return nil }
-                return RecentSession(accountID: account.id, reference: id, title: parts.count > 1 ? String(parts[1]) : "Grok session",
-                                     directory: "", updated: nil, desktop: false)
-            }
+        case .grok: return grok(account)
         }
+    }
+
+    private static func grokFolders(home: URL) -> [URL] {
+        let root = home.appending(path: ".grok/sessions")
+        let fm = FileManager.default
+        let folders = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+        return folders.flatMap { parent in
+            (try? fm.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+        }.filter { UUID(uuidString: $0.lastPathComponent) != nil }
+    }
+
+    static func grokDirectory(id: String, home: URL) -> URL? {
+        grokFolders(home: home).first { $0.lastPathComponent.lowercased() == id.lowercased() }
+    }
+
+    static func grok(_ account: Account, home: URL = .homeDirectory) -> [RecentSession] {
+        let sessions = grokFolders(home: home).compactMap { folder -> RecentSession? in
+            let summary = folder.appending(path: "summary.json")
+            guard let size = (try? summary.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size < 512_000,
+                  let data = try? Data(contentsOf: summary),
+                  let row = Usage.json(String(decoding: data, as: UTF8.self)),
+                  let info = row["info"] as? Usage.Object, let id = uuid(info["id"]),
+                  id.lowercased() == folder.lastPathComponent.lowercased(), row["session_kind"] as? String != "subagent" else { return nil }
+            return RecentSession(accountID: account.id, reference: id,
+                title: title(row["generated_title"], row["session_summary"], fallback: "Grok session"),
+                directory: info["cwd"] as? String ?? "",
+                updated: isoDate((row["last_active_at"] ?? row["updated_at"]) as? String), desktop: false)
+        }
+        return Array(sorted(sessions).prefix(30))
     }
 
     private static func codex(_ account: Account) throws -> [RecentSession] {

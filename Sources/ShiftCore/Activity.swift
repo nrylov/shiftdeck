@@ -48,7 +48,8 @@ public struct SessionWork: Codable, Identifiable, Sendable {
         if ["bash", "shell", "exec", "runcommand", "run_command", "run", "terminal", "commandexecution", "bash_input", "execute"].contains(lower) { return "Command" }
         if ["apply_patch", "applypatch", "edit", "write", "edit_file", "write_file", "filechange", "replace"].contains(lower) { return "Edit" }
         if ["read", "read_file", "readfile", "cat", "glob", "grep", "search", "list_files"].contains(lower) { return "Read" }
-        if lower.contains("subagent") { return "Subagent" }
+        if lower.contains("subagent") || lower == "agent" || lower == "collabtoolcall" { return "Subagent" }
+        if lower == "manage_task" || lower == "task" { return "Task" }
         return "Tool"
     }
 }
@@ -56,16 +57,19 @@ public struct SessionWork: Codable, Identifiable, Sendable {
 public struct SessionChecklistItem: Codable, Sendable {
     public let text: String
     public let status: String
+    public let activeText: String?
 
-    public init(text: String, status: String) {
+    public init(text: String, status: String, activeText: String? = nil) {
         self.text = text
-        self.status = status
+        self.status = Self.normalized(status)
+        self.activeText = activeText
     }
 }
 
 public struct SessionActivity: Codable, Sendable {
     public var messages: [SessionMessage] = []
     public var checklist: [SessionChecklistItem]?
+    public var planNote: String?
     public var work: [SessionWork] = []
     public var status = "Status unavailable"
     public var updated: Date?
@@ -117,15 +121,27 @@ public struct ActivityReader: Sendable {
             let file = path.map { $0.lastPathComponent == "session.jsonl" ? $0 : $0.appending(path: "session.jsonl") }
             return Self(session: session, reply: nil, file: file, workerDirectory: nil, initialStatus: "Saved session", antigravityDB: nil)
         case .grok:
-            return Self(session: session, reply: nil, file: nil, workerDirectory: nil,
-                        initialStatus: "Open the provider terminal to inspect this session.", antigravityDB: nil)
+            guard let id = identifier(session.sessionID) else { throw DeckError("Add a Grok session UUID.") }
+            let folder = Sessions.grokDirectory(id: id, home: home)
+            return Self(session: session, reply: nil, file: folder?.appending(path: "updates.jsonl"), workerDirectory: nil,
+                        initialStatus: folder == nil ? "No local Grok session found" : nil, antigravityDB: nil)
         }
     }
 
     public func read() throws -> SessionActivity {
         var result = SessionActivity()
         result.status = initialStatus ?? result.status
-        guard let file, FileManager.default.fileExists(atPath: file.path) else {
+        let source = file.map { path in
+            if session.account.provider == .antigravity, path.lastPathComponent == "transcript.jsonl" {
+                let full = path.deletingLastPathComponent().appending(path: "transcript_full.jsonl")
+                if FileManager.default.fileExists(atPath: full.path) { return full }
+            }
+            if session.account.provider == .grok, !FileManager.default.fileExists(atPath: path.path) {
+                return path.deletingLastPathComponent().appending(path: "chat_history.jsonl")
+            }
+            return path
+        }
+        guard let file = source, FileManager.default.fileExists(atPath: file.path) else {
             if result.status == "Status unavailable" { result.status = "No local transcript available." }
             return result
         }
@@ -163,8 +179,16 @@ public struct ActivityReader: Sendable {
                     }
                 }
             }
-        case .muse: result = Self.parseMuse(rows)
-        default: break
+        case .muse:
+            result = Self.parseMuse(rows)
+            if result.checklist == nil { result.checklist = try? Self.savedMuseChecklist(file) }
+        case .grok:
+            if file.lastPathComponent == "updates.jsonl" {
+                result = Self.parseGrok(rows, sessionID: session.sessionID)
+            } else {
+                result = Self.parseGrokHistory(rows)
+                result.status = "Saved session"
+            }
         }
         return result
     }
@@ -269,6 +293,8 @@ public struct ActivityReader: Sendable {
         var activity = SessionActivity()
         var shell: [String: SessionWork] = [:]
         var headlines: [String: String] = [:]
+        var planCalls: [String: (name: String, input: Usage.Object)] = [:]
+        var taskList: [(id: String, item: SessionChecklistItem)] = []
         for row in rows {
             let type = row["type"] as? String
             let date = Sessions.isoDate(row["timestamp"] as? String)
@@ -277,9 +303,66 @@ public struct ActivityReader: Sendable {
             }
             let message = row["message"] as? Usage.Object ?? [:]
             let blocks = message["content"] as? [Usage.Object] ?? []
-            for block in blocks where block["type"] as? String == "tool_use" && block["name"] as? String == "Bash" {
-                if let id = block["id"] as? String, let input = block["input"] as? Usage.Object {
-                    headlines[id] = input["description"] as? String ?? "Background command"
+            for block in blocks {
+                if block["type"] as? String == "tool_use", let name = block["name"] as? String,
+                   let id = block["id"] as? String, let input = block["input"] as? Usage.Object {
+                    if ["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList"].contains(name) {
+                        planCalls[id] = (name, input)
+                    } else {
+                        let kind = SessionWork.toolKind(name)
+                        let command = input["command"] as? String
+                        let path = input["file_path"] as? String
+                        let title = input["description"] as? String ?? path ?? command ?? name
+                        if name == "Bash" { headlines[id] = title }
+                        shell[id] = SessionWork(id: id, title: String(title.prefix(300)), kind: kind,
+                            state: "Running", updated: date, started: date, detail: command.map { String($0.prefix(4_000)) })
+                    }
+                }
+                if block["type"] as? String == "tool_result", let call = block["tool_use_id"] as? String {
+                    let failed = block["is_error"] as? Bool == true
+                    let output = messageText(block)
+                    if let plan = planCalls.removeValue(forKey: call), !failed {
+                        let result = row["toolUseResult"] as? Usage.Object
+                        switch plan.name {
+                        case "TodoWrite":
+                            activity.checklist = SessionChecklistItem.decode(plan.input["todos"], textKey: "content") ?? activity.checklist
+                        case "TaskCreate":
+                            let created = result?["task"] as? Usage.Object
+                            let id = ((created?["id"] ?? result?["taskId"]) as? String)
+                                ?? output.firstMatch(of: #/Task #([0-9]+) created/#).map { String($0.1) }
+                            if let id, let subject = plan.input["subject"] as? String {
+                                taskList.removeAll { $0.id == id }
+                                taskList.append((id, SessionChecklistItem(text: bound(subject), status: "pending")))
+                                activity.checklist = taskList.map(\.item)
+                            }
+                        case "TaskUpdate":
+                            if let id = plan.input["taskId"] as? String,
+                               let index = taskList.firstIndex(where: { $0.id == id }) {
+                                let old = taskList[index].item
+                                if plan.input["status"] as? String == "deleted" { taskList.remove(at: index) }
+                                else {
+                                    taskList[index].item = SessionChecklistItem(text: plan.input["subject"] as? String ?? old.text,
+                                        status: plan.input["status"] as? String ?? old.status,
+                                        activeText: plan.input["activeForm"] as? String ?? old.activeText)
+                                }
+                                activity.checklist = taskList.map(\.item)
+                            }
+                        case "TaskList":
+                            if let tasks = result?["tasks"] as? [Usage.Object] {
+                                taskList = tasks.compactMap { task in
+                                    guard let id = task["id"] as? String, let subject = task["subject"] as? String else { return nil }
+                                    return (id, SessionChecklistItem(text: bound(subject), status: task["status"] as? String ?? "pending"))
+                                }
+                                activity.checklist = taskList.map(\.item)
+                            }
+                        default: break
+                        }
+                    }
+                    if shell[call] != nil {
+                        shell[call]?.state = failed ? "Failed" : "Completed"
+                        shell[call]?.updated = date
+                        shell[call]?.output = output.isEmpty ? nil : String(output.suffix(8_000))
+                    }
                 }
             }
             if type == "user", let result = row["toolUseResult"] as? Usage.Object,
@@ -290,9 +373,14 @@ public struct ActivityReader: Sendable {
                                          kind: "Task", state: "Started", updated: date)
             }
             let text = messageText(message)
+            if let date, now.timeIntervalSince(date) < 90, blocks.contains(where: { $0["type"] as? String == "tool_use" }) {
+                activity.status = "Recent activity"
+                activity.updated = date
+            }
             if let tag = text.firstMatch(of: #/<task-notification>[\s\S]*?<task-id>([^<]+)</task-id>[\s\S]*?<status>([^<]+)</status>/#),
                let old = shell[String(tag.1)] {
-                shell[old.id] = SessionWork(id: old.id, title: old.title, kind: old.kind, state: stateLabel(String(tag.2)), updated: date)
+                shell[old.id]?.state = stateLabel(String(tag.2))
+                shell[old.id]?.updated = date
             }
             guard (type == "user" || type == "assistant"), !text.isEmpty, !isInternalText(text) else { continue }
             activity.messages.append(SessionMessage(id: row["uuid"] as? String ?? "claude-\(activity.messages.count)",
@@ -302,7 +390,7 @@ public struct ActivityReader: Sendable {
                 activity.status = message["stop_reason"] as? String == "end_turn" ? "Last turn ended" : "Recent activity"
             }
         }
-        activity.work = shell.values.sorted { ($0.updated ?? .distantPast) > ($1.updated ?? .distantPast) }
+        activity.work = Array(shell.values.sorted { ($0.updated ?? .distantPast) > ($1.updated ?? .distantPast) }.prefix(120))
         activity.messages = Array(activity.messages.suffix(60))
         return activity
     }
@@ -337,9 +425,27 @@ public struct ActivityReader: Sendable {
                 case "turn_aborted": activity.status = "Turn interrupted"
                 default: break
                 }
+                if let type = value["type"] as? String, ["exec_command_begin", "exec_command_end"].contains(type),
+                   let call = value["call_id"] as? String {
+                    let command = (value["command"] as? [String])?.joined(separator: " ") ?? value["command"] as? String
+                    let old = work[call]
+                    let exitCode = value["exit_code"] as? Int
+                    let state = type == "exec_command_begin" ? "Running"
+                        : (exitCode.map { $0 == 0 ? "Completed" : "Failed" } ?? stateLabel(value["status"] as? String))
+                    let output = (value["aggregated_output"] ?? value["formatted_output"]) as? String
+                    work[call] = SessionWork(id: call, title: String((command ?? old?.title ?? "Shell command").prefix(300)),
+                        kind: "Command", state: state, updated: date, started: old?.started ?? date,
+                        detail: command ?? old?.detail, output: output.map { String($0.suffix(8_000)) })
+                }
                 if let item = value["item"] as? Usage.Object, let type = item["type"] as? String {
                     parseCodexWork(item, type: type.replacingOccurrences(of: "_", with: "").lowercased(), date: date, into: &work)
                 }
+            }
+            if row["type"] as? String == "response_item", value["type"] as? String == "function_call",
+               value["name"] as? String == "update_plan", let arguments = value["arguments"] as? String,
+               let plan = Usage.json(arguments), let items = SessionChecklistItem.decode(plan["plan"], textKey: "step") {
+                activity.checklist = items
+                activity.planNote = plan["explanation"] as? String
             }
             guard row["type"] as? String == "response_item", value["type"] as? String == "message",
                   let role = value["role"] as? String, ["assistant", "user"].contains(role) else { continue }
@@ -359,7 +465,7 @@ public struct ActivityReader: Sendable {
             work[id] = SessionWork(id: id, title: item["command"] as? String ?? "Shell command", kind: "Command",
                                   state: stateLabel(item["status"] as? String), updated: date)
         }
-        if type == "collabagenttoolcall" || type == "subagentactivity",
+        if type == "collabagenttoolcall" || type == "collabtoolcall" || type == "subagentactivity",
            let states = (item["agentsStates"] ?? item["agents_states"]) as? [String: Usage.Object] {
             for (id, state) in states {
                 let title = work[id]?.title ?? state["nickname"] as? String ?? "Codex subagent"
@@ -383,16 +489,58 @@ public struct ActivityReader: Sendable {
             }
             if let calls = row["tool_calls"] as? [Usage.Object] {
                 for (index, call) in calls.enumerated() {
-                    activity.work.append(SessionWork(id: "\(id)-\(index)", title: call["name"] as? String ?? "Tool call",
-                        kind: "Tool", state: stateLabel(call["status"] as? String), updated: date))
+                    let name = call["name"] as? String ?? "Tool call"
+                    let args = call["args"] as? Usage.Object ?? [:]
+                    if ["update_steps", "write_todos", "todo_write"].contains(name) {
+                        activity.checklist = SessionChecklistItem.decode(args["steps"], textKey: "title")
+                            ?? SessionChecklistItem.decode(args["todos"], textKey: "content") ?? activity.checklist
+                        continue
+                    }
+                    let command = (args["CommandLine"] ?? args["command"]) as? String
+                    let path = (args["TargetFile"] ?? args["FilePath"] ?? args["path"]) as? String
+                    let label = ((args["toolSummary"] ?? args["Description"]) as? String) ?? path ?? command ?? name
+                    activity.work.append(SessionWork(id: "\(id)-\(index)", title: String(label.prefix(300)),
+                        kind: SessionWork.toolKind(name), state: stateLabel(call["status"] as? String ?? row["status"] as? String),
+                        updated: date, started: date, detail: command.map { String($0.prefix(4_000)) }))
                 }
             }
             activity.updated = date ?? activity.updated
             if let status = row["status"] as? String { activity.status = stateLabel(status) }
         }
         activity.messages = Array(activity.messages.suffix(60))
-        activity.work = Array(activity.work.suffix(12).reversed())
+        activity.work = Array(activity.work.suffix(120).reversed())
         return activity
+    }
+
+    private static func savedMuseChecklist(_ file: URL) throws -> [SessionChecklistItem]? {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        let end = try handle.seekToEnd()
+        let stride: UInt64 = 2 * 1024 * 1024
+        guard end > stride else { return nil }
+        var upper = end - stride
+        let lower = end > 32 * 1024 * 1024 ? end - 32 * 1024 * 1024 : 0
+        let marker = Data("\"todo_snapshot_updated\"".utf8)
+        // Overlap chunk boundaries so a checklist record split by a read is also inspected.
+        while upper > lower {
+            let start = upper > stride ? max(lower, upper - stride) : lower
+            let stop = min(end, upper + 128 * 1024)
+            try handle.seek(toOffset: start)
+            guard let bytes = try handle.read(upToCount: Int(stop - start)) else { break }
+            if bytes.range(of: marker) != nil {
+                let lines = String(decoding: bytes, as: UTF8.self).split(whereSeparator: \.isNewline)
+                for line in lines.reversed() where line.contains("\"todo_snapshot_updated\"") {
+                    guard let row = Usage.json(String(line)), let payload = row["payload"] as? Usage.Object,
+                          payload["kind"] as? String == "run",
+                          let event = (payload["event"] ?? payload["record"]) as? Usage.Object,
+                          event["kind"] as? String == "todo_snapshot_updated",
+                          let plan = SessionChecklistItem.decode(event["items"], textKey: "text") else { continue }
+                    return plan
+                }
+            }
+            upper = start
+        }
+        return nil
     }
 
     static func parseMuse(_ rows: [Usage.Object]) -> SessionActivity {
@@ -430,13 +578,10 @@ public struct ActivityReader: Sendable {
                     for result in event["results"] as? [Usage.Object] ?? [] {
                         guard let call = result["tool_call_id"] as? String, let id = tasksForCall[call],
                               let output = result["text"] as? String, !output.isEmpty else { continue }
-                        work[id]?.output = String(output.prefix(8_000))
+                        work[id]?.output = String(museVisibleOutput(output).prefix(8_000))
                     }
                 case "todo_snapshot_updated":
-                    activity.checklist = (event["items"] as? [Usage.Object] ?? []).compactMap { item in
-                        guard let text = item["text"] as? String, !text.isEmpty else { return nil }
-                        return SessionChecklistItem(text: bound(text), status: item["status"] as? String ?? "pending")
-                    }
+                    activity.checklist = SessionChecklistItem.decode(event["items"], textKey: "text") ?? activity.checklist
                 default: break
                 }
             }

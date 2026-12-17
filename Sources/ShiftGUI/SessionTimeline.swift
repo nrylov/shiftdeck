@@ -211,6 +211,8 @@ enum ActivityLabel {
         case "inprogress", "in progress", "running", "started": "Running"
         case "done", "completed", "success", "succeeded": "Completed"
         case "failed", "error": "Failed"
+        case "timedout", "timed out": "Timed Out"
+        case "canceled", "cancelled": "Cancelled"
         case "status unavailable", "": ""
         default: raw.capitalized
         }

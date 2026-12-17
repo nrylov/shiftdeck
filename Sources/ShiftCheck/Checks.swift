@@ -23,12 +23,13 @@ struct ShiftCoreTests {
         checks.testAgentModelMenus()
         checks.testMuseCommandIDs()
         try checks.testMuseTimelineAndTitles()
+        try checks.testLiveProviderProgress()
         try checks.testStoreDirectoryAcrossRename()
         try checks.testSSHHostArguments()
         try checks.testAnalyticsMeasurements()
         try checks.testTaskRotationPreservesDependencies()
         checks.testSubscriptionLabels()
-        print("23 Turnspan checks passed.")
+        print("24 Turnspan checks passed.")
         let environment = ProcessInfo.processInfo.environment
         if let echo = environment["TURNSPAN_MUSE_ECHO_WRAPPER"] ?? environment["SHIFTDECK_MUSE_ECHO_WRAPPER"] {
             try await checks.testLiveMuseEcho(binary: echo)
@@ -426,11 +427,62 @@ struct ShiftCoreTests {
         equal(work.added, 3)
         equal(work.removed, 1)
         equal(work.output, "Patched")
-        equal(activity.checklist?.first?.status, "in_progress")
+        check(activity.checklist?.first?.isActive == true)
         equal(Sessions.museTitle(["title": "Fix database migration", "name": "crystal-gibbous"], folder: nil), "Fix database migration")
         let handoff = Continuation.prompt(task: "Finish the database migration", handoff: "Notes")
         equal(Sessions.museTitle(["name": "crystal-gibbous", "firstUserPrompt": handoff], folder: nil), "Finish the database migration")
         equal(Sessions.museTitle(["name": "crystal-gibbous"], folder: "/tmp/workspace"), "workspace · Muse")
+        equal(museVisibleOutput(#"{"chunk_id":"fixture","output":"1 test passed"}"#), "1 test passed")
+        let archive = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: archive) }
+        let olderPlan = #"{"payload":{"kind":"run","event":{"kind":"todo_snapshot_updated","items":[{"text":"Check archive","status":"completed"}]}}}"#
+        try (olderPlan + "\n" + String(repeating: "x", count: 2_140_000)).write(to: archive, atomically: true, encoding: .utf8)
+        let session = Handoff(account: Deck().accounts[4], role: .implementer, title: "Archive test", directory: "", desktop: false)
+        let reader = ActivityReader(session: session, reply: nil, file: archive, workerDirectory: nil, initialStatus: nil, antigravityDB: nil)
+        equal(try reader.read().checklist?.first?.text, "Check archive")
+    }
+
+    func testLiveProviderProgress() throws {
+        func rows(_ json: String) -> [Usage.Object] {
+            json.split(whereSeparator: \.isNewline).compactMap { Usage.json(String($0)) }
+        }
+        let claude = ActivityReader.parseClaude(rows(#"""
+        {"type":"assistant","message":{"content":[{"type":"tool_use","name":"TaskCreate","id":"a","input":{"subject":"Run unit tests"}},{"type":"tool_use","name":"Bash","id":"b","input":{"description":"Verify output","command":"swift test"}}]}}
+        {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"Task #1 created successfully."}]},"toolUseResult":{"task":{"id":"1"}}}
+        {"type":"assistant","message":{"content":[{"type":"tool_use","name":"TaskUpdate","id":"c","input":{"taskId":"1","status":"in_progress","activeForm":"Running unit tests"}}]}}
+        {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":"Task updated."}]}}
+        """#))
+        equal(claude.checklist?.first?.text, "Run unit tests")
+        equal(claude.checklist?.first?.activeText, "Running unit tests")
+        check(claude.checklist?.first?.isActive == true)
+        check(claude.work.first(where: { $0.id == "b" })?.isActive == true)
+        let codex = ActivityReader.parseCodex(rows(#"""
+        {"type":"response_item","payload":{"type":"function_call","name":"update_plan","arguments":"{\"plan\":[{\"step\":\"Apply fixes\",\"status\":\"completed\"}],\"explanation\":\"Plan revised\"}"}}
+        {"type":"event_msg","payload":{"type":"exec_command_begin","call_id":"cmd","command":["swift","test"]}}
+        {"type":"event_msg","payload":{"type":"exec_command_end","call_id":"cmd","exit_code":1,"aggregated_output":"test failure"}}
+        """#))
+        equal(codex.planNote, "Plan revised")
+        check(codex.checklist?.first?.isComplete == true)
+        equal(codex.work.first?.state, "Failed")
+        equal(codex.work.first?.output, "test failure")
+        let antigravity = ActivityReader.parseAntigravity(rows(#"""
+        {"status":"DONE","tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"Run tests","status":"in_progress"}]}}]}
+        """#))
+        check(antigravity.checklist?.first?.isActive == true)
+        let reset = try unwrap(SessionChecklistItem.decode([], textKey: "content"))
+        check(reset.isEmpty)
+        let grok = ActivityReader.parseGrok(rows(#"""
+        {"method":"session/update","timestamp":1800000000100,"params":{"sessionId":"g","update":{"sessionUpdate":"plan","entries":[{"content":"Run tests","status":"completed"}]}}}
+        {"method":"session/update","timestamp":1800000000200,"params":{"sessionId":"g","update":{"sessionUpdate":"tool_call","toolCallId":"a","title":"Run checks","rawInput":{"command":"swift test"},"_meta":{"x.ai/tool":{"name":"bash"}}}}}
+        {"method":"session/update","timestamp":1800000000300,"params":{"sessionId":"g","update":{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed","content":[{"content":{"type":"text","text":"Passed"}}]}}}
+        {"method":"session/update","timestamp":1800000000400,"params":{"sessionId":"wrong","update":{"sessionUpdate":"plan","entries":[]}}}
+        {"method":"session/update","timestamp":1800000000500,"params":{"sessionId":"g","update":{"sessionUpdate":"subagent_spawned","subagent_id":"sub","description":"Review test coverage"}}}
+        """#), sessionID: "g")
+        check(grok.checklist?.first?.isComplete == true)
+        check(grok.work.contains { $0.kind == "Subagent" && $0.isActive })
+        equal(grok.work.first { $0.id == "a" }?.output, "Passed")
+        equal(grok.work.first { $0.id == "a" }?.detail, "swift test")
+        check(grok.work.first { $0.id == "a" }?.isActive == false)
     }
 
     @MainActor
@@ -470,10 +522,13 @@ struct ShiftCoreTests {
         defer { peer.close() }
         try await peer.initialize()
         let reopened = try await peer.request("session/resume", [
-            "sessionId": id, "commandId": MuseClient.newID(), "history": "inline"
+            "sessionId": id, "commandId": MuseClient.newID(), "history": "snapshot"
         ])
         equal((reopened["session"] as? MuseClient.Object)?["sessionId"] as? String, id)
-        let items = try unwrap((reopened["history"] as? MuseClient.Object)?["items"] as? [MuseClient.Object])
+        let history = try unwrap(reopened["history"] as? MuseClient.Object)
+        equal(history["mode"] as? String, "snapshot")
+        let snapshot = try unwrap((history["snapshot"] as? MuseClient.Object)?["state"] as? MuseClient.Object)
+        let items = try unwrap(snapshot["items"] as? [MuseClient.Object])
         check(items.contains { $0["kind"] as? String == "agentMessage" })
     }
 
