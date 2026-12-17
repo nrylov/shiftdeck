@@ -102,6 +102,19 @@ final class Dashboard: ObservableObject {
         }
     }
 
+    func discoverAccounts() async {
+        guard !demo else { return }
+        do {
+            deck = try await host.call(.discoverAccounts)
+            await scan()
+        } catch { problem = error.localizedDescription }
+    }
+
+    func storeAccount(_ account: Account) async throws {
+        guard !demo else { throw DeckError("Use live data to configure accounts.") }
+        deck = try await host.call(.saveAccount(account))
+    }
+
     func refresh(force: Bool = true) async {
         guard !refreshing else { return }
         refreshing = true
@@ -240,7 +253,8 @@ final class Dashboard: ObservableObject {
         return session.account.id + ":" + reference.lowercased()
     }
 
-    func openSession(_ session: Handoff) {
+    func openSession(_ original: Handoff) {
+        let session = configuredSession(original)
         let key = sessionKey(session)
         if session.account.provider == .muse {
             let museKey = session.sessionID.lowercased()
@@ -254,9 +268,15 @@ final class Dashboard: ObservableObject {
         }
     }
 
+    private func configuredSession(_ session: Handoff) -> Handoff {
+        var configured = session
+        if let account = deck.accounts.first(where: { $0.id == session.account.id }) { configured.account = account }
+        return configured
+    }
+
     func reopen(_ session: Handoff) {
         Task {
-            do { try await host.perform(.reopen(session)) }
+            do { try await host.perform(.reopen(configuredSession(session))) }
             catch { problem = error.localizedDescription }
         }
     }
@@ -688,7 +708,7 @@ struct DashboardView: View {
                 if recent {
                     Button("Bookmark") {
                         model.save { deck in
-                            guard !deck.handoffs.contains(where: { $0.sessionID == session.sessionID }) else { return }
+                            guard !deck.handoffs.contains(where: { $0.sessionID == session.sessionID && $0.account.id == session.account.id }) else { return }
                             deck.handoffs.append(session)
                         }
                     }
@@ -708,14 +728,38 @@ struct DashboardView: View {
 
     var accounts: some View {
         VStack(alignment: .leading, spacing: 14) {
-            heading("Accounts", "Manage subscription profiles, cutoffs and sign-in.")
+            HStack(alignment: .top, spacing: 12) {
+                heading("Accounts", "Connect agent subscriptions and manage the profiles on \(model.hostName).")
+                Spacer()
+                Button("Discover installed") { Task { await model.discoverAccounts() } }
+                    .disabled(model.demo)
+                Menu {
+                    ForEach(Provider.allCases, id: \.self) { provider in
+                        let exists = model.deck.accounts.contains { $0.provider == provider }
+                        Button(exists && provider.profileVariable != nil ? "Another \(provider.name) account" : provider.name) {
+                            Task {
+                                do { editing = try await model.host.call(.draftAccount(provider)) }
+                                catch { model.problem = error.localizedDescription }
+                            }
+                        }.disabled(exists && provider.profileVariable == nil)
+                    }
+                } label: {
+                    Label("Add account", systemImage: "plus")
+                }.disabled(model.demo)
+            }
+            if model.deck.accounts.isEmpty {
+                Label("Add an account or discover agents already installed on this Mac.", systemImage: "person.crop.circle.badge.plus")
+                    .foregroundStyle(muted).padding(14)
+            }
             ForEach(model.deck.accounts) { account in
                 HStack(spacing: 12) {
                     ProviderGlyph(provider: account.provider)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(account.name).fontWeight(.semibold)
                         Text(model.deck.subscriptionLabel(for: account)).font(.caption).foregroundStyle(muted)
-                        if let plan = model.deck.detectedPlans?[account.id] {
+                        if model.deck.duplicateAccountIDs?.contains(account.id) == true {
+                            Text("Uses an existing sign-in").font(.caption2).foregroundStyle(.orange)
+                        } else if let plan = model.deck.detectedPlans?[account.id] {
                             Text("Detected from the signed-in CLI").font(.caption2).foregroundStyle(mint)
                                 .help("Checked " + plan.checkedAt.formatted())
                         } else if !account.plan.isEmpty {

@@ -83,7 +83,7 @@ struct Compose: View {
 
     private var desktop: Bool {
         guard let account else { return false }
-        return !inTurnspan && account.provider.desktop && surface != "terminal"
+        return !inTurnspan && account.supportsDesktop && surface != "terminal"
             && (surface == "desktop" || (!options.isConfigured
                 && (account.configDirectory.isEmpty || desktopApp != nil)))
     }
@@ -150,7 +150,7 @@ struct Compose: View {
                     Picker("Open in", selection: $surface) {
                         Text("Preferred").tag("preferred")
                         if supportsTurnspan { Text("Turnspan").tag("in-app") }
-                        if account?.provider.desktop == true {
+                        if account?.supportsDesktop == true {
                             Text("Desktop").tag("desktop")
                         }
                         Text("Terminal").tag("terminal")
@@ -270,7 +270,7 @@ struct Compose: View {
             }
         } else if options.isConfigured {
             notes.append("Terminal applies the selected model and effort.")
-        } else if !account.provider.desktop && surface == "desktop" {
+        } else if !account.supportsDesktop && surface == "desktop" {
             notes.append("\(account.provider.name) opens in Terminal.")
         }
         return notes.filter { !$0.isEmpty }.joined(separator: "  ")
@@ -374,147 +374,183 @@ struct AccountForm: View {
     @State var account: Account
     @Environment(\.dismiss) private var dismiss
     @State private var error: String?
-    @State private var signIn: ClaudeConnection?
+    @State private var status: AccountSetupStatus?
     @State private var emailHint = ""
+    @State private var openedSignIn = false
     @State private var checking = false
+    @State private var saving = false
+    @State private var details = false
     @State private var browsingApp = false
+    @State private var browsingProfile = false
     @State private var desktopApp: String?
 
+    private var isNew: Bool { !model.deck.accounts.contains { $0.id == account.id } }
+
     var body: some View {
-        SheetFrame(title: account.provider.name, subtitle: "Configure this subscription profile.") {
+        SheetFrame(title: isNew ? "Add \(account.provider.name)" : account.name,
+                   subtitle: "The client and sign-in are on \(model.hostName).") {
             TextField("Display name", text: $account.name).textFieldStyle(.roundedBorder)
-            if let plan = model.deck.detectedPlans?[account.id] {
-                Label(plan.name, systemImage: "checkmark.seal").foregroundStyle(mint)
-                    .help("Detected from the signed-in CLI on " + plan.checkedAt.formatted())
-            }
-            TextField("Fallback plan label", text: $account.plan).textFieldStyle(.roundedBorder)
-            TextField("CLI path (automatic if empty)", text: $account.binary).textFieldStyle(.roundedBorder)
-            if account.provider == .claude {
-                TextField("Claude config directory (default if empty)", text: $account.configDirectory)
-                    .textFieldStyle(.roundedBorder)
-                HStack {
-                    TextField(desktopApp ?? "Desktop app path (optional)",
-                              text: Binding(get: { account.desktopAppPath ?? "" }, set: { account.desktopAppPath = $0 }))
-                        .textFieldStyle(.roundedBorder)
-                    Button("Choose app…") {
-                        if model.remote != nil { browsingApp = true; return }
-                        let picker = NSOpenPanel()
-                        picker.allowedContentTypes = [.applicationBundle]
-                        if picker.runModal() == .OK { account.desktopAppPath = picker.url?.path }
-                    }
-                }
-                TextField("Desktop data directory (optional)", text: Binding(get: { account.desktopDataDirectory ?? "" },
-                          set: { account.desktopDataDirectory = $0 })).textFieldStyle(.roundedBorder)
-                if let desktopApp {
-                    Text("Desktop handoffs open \(URL(fileURLWithPath: desktopApp).deletingPathExtension().lastPathComponent). CLI usage uses the config directory above.")
-                        .font(.caption).foregroundStyle(muted)
-                }
-            }
-            if account.provider == .claude {
-                VStack(alignment: .leading, spacing: 7) {
+            setup
+            if account.provider.profileVariable != nil {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("CLI profile").font(.subheadline.weight(.semibold))
                     HStack {
-                        Text("Claude Code sign-in").font(.headline)
-                        Spacer()
-                        Button(checking ? "Checking…" : "Check sign-in") { Task { await checkConnection() } }
-                            .disabled(model.demo || checking)
+                        TextField("Default profile", text: $account.configDirectory).textFieldStyle(.roundedBorder)
+                        Button("Choose…") { browseProfile() }
                     }
-                    if let signIn {
-                        if signIn.signedIn {
-                            let summary = [signIn.accountEmail, signIn.plan].compactMap { $0 }.joined(separator: " · ")
-                            Text(summary.isEmpty ? "CLI connected" : summary).font(.caption).foregroundStyle(mint)
-                        } else {
-                            Text("CLI sign-in required for quota polling and sending Remote Control follow-ups.")
-                                .font(.caption).foregroundStyle(muted)
-                        }
-                        if signIn.matchesPrimary {
-                            Text("This CLI profile is signed in as the primary account. Use the second account in the browser.")
-                                .font(.caption).foregroundStyle(.orange)
-                        }
-                    }
-                    TextField("Email for browser sign-in (optional)", text: $emailHint).textFieldStyle(.roundedBorder)
-                    if account.id == "claude-b" {
-                        Text("If your browser opens the primary login, open the sign-in URL from Terminal in a private window and choose your second account.")
+                    if !account.configDirectory.isEmpty {
+                        Text("This directory keeps this account’s CLI sign-in and sessions separate.")
                             .font(.caption).foregroundStyle(muted)
                     }
-                }.padding(12).background(panel, in: RoundedRectangle(cornerRadius: 8))
+                }
             }
-            Stepper("Stop routing at \(account.ceiling)% used", value: Binding(get: { account.ceiling },
-                set: { account.stopAt = $0 }), in: 1...100)
-            if let error { Text(error).foregroundStyle(.orange) }
+            DisclosureGroup("Provider settings", isExpanded: $details) {
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField("CLI path (automatic if empty)", text: $account.binary).textFieldStyle(.roundedBorder)
+                    TextField("Fallback plan label", text: $account.plan).textFieldStyle(.roundedBorder)
+                    if account.provider == .claude { claudeDesktop }
+                    Stepper("Stop routing at \(account.ceiling)% used", value: Binding(get: { account.ceiling },
+                        set: { account.stopAt = $0 }), in: 1...100)
+                }.padding(.top, 8)
+            }
+            if let error { Text(error).foregroundStyle(.orange).font(.caption).textSelection(.enabled) }
             HStack {
                 Button("Cancel", role: .cancel) { dismiss() }
                 Spacer()
-                Button(account.provider == .claude ? "Connect Claude Code…" : "Sign in via CLI") {
-                    Task {
-                        do {
-                            try await model.host.perform(.signIn(account, email: emailHint.trimmingCharacters(in: .whitespacesAndNewlines)))
-                            error = nil
-                        } catch { self.error = error.localizedDescription }
-                    }
-                }.disabled(model.demo)
-                Button("Save") { Task { await saveAccount() }
-                }.buttonStyle(.borderedProminent).tint(mint)
-                    .disabled(account.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button(isNew ? "Add account" : "Save") { Task { await saveAndClose() } }
+                    .buttonStyle(DeckPrimaryButton()).disabled(saving || invalidName || model.demo)
             }
         }
+        .interactiveDismissDisabled(saving)
         .task(id: account.desktopAppPath) {
             desktopApp = try? await model.host.call(.desktopApp(account), as: String?.self)
         }
         .task { await checkConnection() }
+        .onChange(of: account.configDirectory) { _, _ in status = nil }
+        .onChange(of: account.binary) { _, _ in status = nil }
         .sheet(isPresented: $browsingApp) {
             HostFilePicker(host: model.host, hostName: model.hostName, initialPath: "/Applications", mode: .application) {
                 account.desktopAppPath = $0
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await checkConnection() }
+        .sheet(isPresented: $browsingProfile) {
+            HostFilePicker(host: model.host, hostName: model.hostName, initialPath: account.configDirectory, mode: .directory) {
+                account.configDirectory = $0
+            }
         }
+    }
+
+    private var invalidName: Bool { account.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private var setup: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Provider sign-in").font(.headline)
+                Spacer()
+                Button(checking ? "Checking…" : "Check setup") { Task { await checkConnection() } }
+                    .disabled(checking || saving || model.demo)
+            }
+            if let status {
+                if let binary = status.binary {
+                    let summary = [status.email, status.plan].compactMap { $0 }.joined(separator: " · ")
+                    Label(status.signedIn == false ? "Sign-in needed" : status.signedIn == true
+                          ? (summary.isEmpty ? "Signed in" : summary) : "CLI found", systemImage: "terminal")
+                        .font(.caption).foregroundStyle(status.signedIn == true ? mint : muted).help(binary)
+                } else {
+                    Label("Install the \(account.provider.name) CLI on \(model.hostName) or choose its path below.",
+                          systemImage: "arrow.down.circle").font(.caption).foregroundStyle(muted)
+                }
+                if let duplicate = status.duplicateOf {
+                    Text("This profile is signed in to the same account as \(duplicate).")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            }
+            if openedSignIn {
+                Text("Finish signing in through the provider, then return here and choose Check setup.")
+                    .font(.caption).foregroundStyle(muted)
+            }
+            if account.provider == .claude {
+                TextField("Email for browser sign-in (optional)", text: $emailHint).textFieldStyle(.roundedBorder)
+            }
+            HStack {
+                Link("Setup guide", destination: setupURL)
+                Spacer()
+                Button(account.provider == .claude ? "Open Claude Code sign-in…" : "Open provider sign-in…") {
+                    Task { await signIn() }
+                }.disabled(model.demo || saving || invalidName || status?.binary == nil)
+            }
+        }.padding(12).background(panel, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var setupURL: URL {
+        let link: String
+        switch account.provider {
+        case .codex: link = "https://learn.chatgpt.com/docs/cli"
+        case .claude: link = "https://code.claude.com/docs/en/quickstart"
+        case .antigravity: link = "https://antigravity.google/docs/install/?tab=cli"
+        case .muse: link = "https://dev.meta.ai/docs/muse-code"
+        case .grok: link = "https://grok.com/build"
+        }
+        return URL(string: link)!
+    }
+
+    private var claudeDesktop: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                TextField(desktopApp ?? "Desktop app path (optional)",
+                          text: Binding(get: { account.desktopAppPath ?? "" }, set: { account.desktopAppPath = $0 }))
+                    .textFieldStyle(.roundedBorder)
+                Button("Choose app…") {
+                    if model.remote != nil { browsingApp = true; return }
+                    let picker = NSOpenPanel()
+                    picker.allowedContentTypes = [.applicationBundle]
+                    if picker.runModal() == .OK { account.desktopAppPath = picker.url?.path }
+                }
+            }
+            TextField("Desktop data directory (optional)", text: Binding(get: { account.desktopDataDirectory ?? "" },
+                      set: { account.desktopDataDirectory = $0 })).textFieldStyle(.roundedBorder)
+            Text("Link a Claude launcher and its Application Support folder to see that profile’s desktop sessions.")
+                .font(.caption).foregroundStyle(muted)
+        }
+    }
+
+    private func browseProfile() {
+        if model.remote != nil { browsingProfile = true; return }
+        let picker = NSOpenPanel()
+        picker.canChooseFiles = false
+        picker.canChooseDirectories = true
+        if picker.runModal() == .OK { account.configDirectory = picker.url?.path ?? account.configDirectory }
     }
 
     private func checkConnection() async {
-        guard account.provider == .claude, !model.demo, !checking else { return }
+        guard !model.demo, !checking else { return }
+        let current = account
         checking = true
         defer { checking = false }
-        let current = account
-        let primary = current.id == "claude-b" ? model.deck.accounts.first(where: { $0.id == "claude-a" }) : nil
         do {
-            let result = try await model.host.call(.claudeStatus(current, primary: primary), as: ClaudeConnection.self)
-            if current.configDirectory == account.configDirectory { signIn = result }
-        } catch {
-            self.error = error.localizedDescription
-        }
+            let checked: AccountSetupStatus = try await model.host.call(.accountSetupStatus(current))
+            if current.configDirectory == account.configDirectory && current.binary == account.binary { status = checked }
+        } catch { self.error = error.localizedDescription }
     }
 
-    private func saveAccount() async {
-        let edited = account
+    private func saveAndClose() async {
+        saving = true
+        defer { saving = false }
         do {
-            var profile: String?
-            var otherProfiles: [String: String] = [:]
-            if edited.provider == .claude {
-                if let app = edited.desktopAppPath, !app.isEmpty {
-                    let valid: Bool = try await model.host.call(.validApp(app))
-                    guard valid else { throw DeckError("Choose an installed macOS application bundle.") }
-                }
-                profile = try await model.host.call(.profile(edited))
-                for peer in model.deck.accounts where peer.provider == .claude && peer.id != edited.id {
-                    otherProfiles[peer.id] = try await model.host.call(.profile(peer))
-                }
-            }
-            try await model.write { deck in
-                if let profile, otherProfiles.values.contains(profile) {
-                    throw DeckError("Give each Claude account a different configuration directory.")
-                }
-                guard let index = deck.accounts.firstIndex(where: { $0.id == edited.id }) else { return }
-                let old = deck.accounts[index]
-                if old.binary != edited.binary || old.configDirectory != edited.configDirectory {
-                    deck.detectedPlans?[edited.id] = nil
-                    deck.history[edited.id] = nil
-                    deck.errors[edited.id] = nil
-                    deck.lastRefresh = nil
-                }
-                deck.accounts[index] = edited
-            }
+            try await model.storeAccount(account)
             dismiss()
+            Task { await model.refresh() }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func signIn() async {
+        saving = true
+        defer { saving = false }
+        do {
+            try await model.storeAccount(account)
+            try await model.host.perform(.signIn(account, email: emailHint.trimmingCharacters(in: .whitespacesAndNewlines)))
+            openedSignIn = true
+            error = nil
         } catch { self.error = error.localizedDescription }
     }
 }
@@ -555,11 +591,23 @@ struct BookmarkForm: View {
     @State private var title = ""
     @State private var link = ""
     @State private var error: String?
+    @State private var accountID = ""
+
+    private var candidates: [Account] {
+        guard let provider = try? Launch.bookmark(link.trimmingCharacters(in: .whitespacesAndNewlines)) else { return [] }
+        return model.deck.accounts.filter { $0.provider == provider }
+    }
 
     var body: some View {
         SheetFrame(title: "Bookmark a session", subtitle: "Paste a provider link to reopen the same session later.") {
             TextField("Session title", text: $title).textFieldStyle(.roundedBorder)
             TextField("Session URL", text: $link).textFieldStyle(.roundedBorder)
+            if candidates.count > 1 {
+                Picker("Account", selection: $accountID) {
+                    Text("Choose an account").tag("")
+                    ForEach(candidates) { Text($0.name).tag($0.id) }
+                }
+            }
             if let error { Text(error).foregroundStyle(.orange) }
             HStack {
                 Button("Cancel", role: .cancel) { dismiss() }
@@ -568,7 +616,10 @@ struct BookmarkForm: View {
                     do {
                         let value = link.trimmingCharacters(in: .whitespacesAndNewlines)
                         let provider = try Launch.bookmark(value)
-                        guard let account = model.deck.accounts.first(where: { $0.provider == provider }) else { return }
+                        let matching = candidates
+                        guard let account = matching.count == 1 ? matching.first : matching.first(where: { $0.id == accountID }) else {
+                            throw DeckError(matching.isEmpty ? "Add a \(provider.name) account first." : "Choose the account that owns this session.")
+                        }
                         var session = Handoff(account: account, role: .implementer, title: title, directory: "", desktop: true)
                         session.sessionID = value
                         model.save { $0.handoffs.append(session) }
@@ -577,6 +628,7 @@ struct BookmarkForm: View {
                 }.buttonStyle(.borderedProminent).tint(mint).disabled(title.isEmpty || link.isEmpty)
             }
         }
+        .onChange(of: candidates.map(\.id)) { _, _ in accountID = "" }
     }
 }
 

@@ -95,19 +95,12 @@ public struct Handoff: Codable, Identifiable, Sendable {
 }
 
 public struct Deck: Codable, Sendable {
-    public var accounts: [Account] = [
-        Account(id: "codex", provider: .codex, name: "Codex", plan: "Pro"),
-        Account(id: "claude-a", provider: .claude, name: "Claude · Primary", plan: ""),
-        Account(id: "claude-b", provider: .claude, name: "Claude · Secondary", plan: "", configDirectory: "~/.config/shiftdeck/claude-secondary"),
-        Account(id: "google", provider: .antigravity, name: "Antigravity", plan: "Google AI Pro"),
-        Account(id: "muse", provider: .muse, name: "Muse Code", plan: ""),
-        Account(id: "grok", provider: .grok, name: "Grok Build", plan: "", enabled: false)
-    ]
+    public var accounts: [Account] = Provider.allCases.map(Account.standard)
     public var preferences: [String: [String]] = [
-        Role.implementer.rawValue: ["codex", "claude-a", "claude-b", "google", "muse", "grok"],
-        Role.reviewer.rawValue: ["google", "claude-a", "claude-b", "codex", "muse", "grok"],
-        Role.planner.rawValue: ["claude-a", "claude-b", "codex", "google", "muse", "grok"],
-        Role.coordinator.rawValue: ["codex", "claude-a", "claude-b", "google", "muse", "grok"]
+        Role.implementer.rawValue: ["codex", "claude-a", "google", "muse", "grok"],
+        Role.reviewer.rawValue: ["google", "claude-a", "codex", "muse", "grok"],
+        Role.planner.rawValue: ["claude-a", "codex", "google", "muse", "grok"],
+        Role.coordinator.rawValue: ["codex", "claude-a", "google", "muse", "grok"]
     ]
     public var history: [String: [Reading]] = [:]
     public var errors: [String: String] = [:]
@@ -115,6 +108,8 @@ public struct Deck: Codable, Sendable {
     public var savedProjects: [WorkspaceProject]?
     public var developmentTasks: [DevelopmentTask]?
     public var plannerConfiguration: PlannerConfiguration?
+    public var profileMigrationComplete: Bool?
+    public var duplicateAccountIDs: Set<String>?
     public var detectedPlans: [String: DetectedPlan]?
     public var analyticsMonthlyUSD: [String: Double]?
     public var analyticsOutcomes: [MeasuredOutcome]?
@@ -162,7 +157,7 @@ public struct Deck: Codable, Sendable {
 
     public func route(_ role: Role, avoiding author: Provider? = nil, keeping current: String? = nil, forceSwitch: Bool = false, loads: [String: Int] = [:], now: Date = .now) -> Route? {
         let ranked = order(for: role)
-        let candidates = accounts.filter { $0.enabled && (role != .reviewer || $0.provider != author) }
+        let candidates = accounts.filter { $0.enabled && duplicateAccountIDs?.contains($0.id) != true && (role != .reviewer || $0.provider != author) }
         let routes = candidates.compactMap { account -> Route? in
             if forceSwitch && account.id == current { return nil }
             guard let reading = latest(account.id),
@@ -197,8 +192,8 @@ public struct Deck: Codable, Sendable {
     public static func demo(now: Date = .now) -> Deck {
         var deck = Deck()
         for (index, account) in deck.accounts.enumerated() where account.enabled {
-            let used = [23.0, 62, 26, 40, 78][index]
-            let reset = now.addingTimeInterval([493_200.0, 15_600, 218_000, 330_200, 74_400][index])
+            let used = [23.0, 62, 40, 78][index]
+            let reset = now.addingTimeInterval([493_200.0, 15_600, 330_200, 74_400][index])
             for hour in [6.0, 3, 0] {
                 let date = now.addingTimeInterval(-hour * 3600)
                 deck.record(Reading(date: date, source: "Demo", quotas: [

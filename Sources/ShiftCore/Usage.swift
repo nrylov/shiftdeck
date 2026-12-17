@@ -19,8 +19,8 @@ public enum Commands {
     }
 
     public static func profile(_ account: Account) -> String? {
-        guard account.provider == .claude, !account.configDirectory.isEmpty else { return nil }
-        return (account.configDirectory as NSString).expandingTildeInPath
+        guard account.provider.profileVariable != nil, !account.configDirectory.isEmpty else { return nil }
+        return AccountProfiles.expand(account.configDirectory)
     }
 
     public static func environment(_ account: Account) -> [String: String] {
@@ -31,7 +31,8 @@ public enum Commands {
                     "XAI_API_KEY", "GROK_API_KEY"] {
             values[key] = nil
         }
-        if account.provider == .claude { values["CLAUDE_CONFIG_DIR"] = profile(account) }
+        values["CLAUDE_CONFIG_DIR"] = nil
+        if let variable = account.provider.profileVariable, let profile = profile(account) { values[variable] = profile }
         values["LC_ALL"] = "en_US.UTF-8"
         values["NO_COLOR"] = "1"
         return values
@@ -40,7 +41,7 @@ public enum Commands {
     static func rpc(_ account: Account, arguments: [String], method: String,
                     params: [String: Any], timeout: Double = 12) throws -> [String: Any] {
         let requests: [[String: Any]] = [
-            ["id": 1, "method": "initialize", "params": ["clientInfo": ["name": "turnspan", "version": "0.11.1"]]],
+            ["id": 1, "method": "initialize", "params": ["clientInfo": ["name": "turnspan", "version": "0.12.0"]]],
             ["method": "initialized"],
             ["id": 2, "method": method, "params": params]
         ].map { request in
@@ -122,14 +123,14 @@ public enum Usage {
         let cli = try Commands.binary(account)
         if let profile = Commands.profile(account),
            !FileManager.default.fileExists(atPath: profile) {
-            throw DeckError("Sign in to this Claude profile from Accounts.")
+            throw DeckError("Sign in to this \(account.provider.name) profile from Accounts.")
         }
         let output: String
         let quotas: [Quota]
         switch account.provider {
         case .codex:
             let request = """
-            {"id":1,"method":"initialize","params":{"clientInfo":{"name":"turnspan","version":"0.11.1"}}}
+            {"id":1,"method":"initialize","params":{"clientInfo":{"name":"turnspan","version":"0.12.0"}}}
             {"method":"initialized"}
             {"id":2,"method":"account/rateLimits/read"}
             """

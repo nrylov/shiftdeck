@@ -147,6 +147,10 @@ public enum HostOperation: Codable, Sendable {
     case reopen(Handoff)
     case signIn(Account, email: String?)
     case claudeStatus(Account, primary: Account?)
+    case accountSetupStatus(Account)
+    case draftAccount(Provider)
+    case saveAccount(Account)
+    case discoverAccounts
     case desktopApp(Account)
     case validApp(String)
     case profile(Account)
@@ -264,7 +268,19 @@ public struct HostAccess: Sendable {
             }
             return try encoder.encode(session)
         case .reopen(let session): try await Launch.reopen(session)
-        case .signIn(let account, let email): try await Launch.signIn(account, email: email)
+        case .signIn(let account, let email):
+            var deck = try store.read()
+            try AccountProfiles.save(account, to: &deck)
+            guard let profile = deck.accounts.first(where: { $0.id == account.id }) else { throw DeckError("Account unavailable.") }
+            try await Launch.signIn(profile, email: email)
+        case .draftAccount(let provider):
+            return try encoder.encode(AccountProfiles.newAccount(provider, existing: store.read().accounts, store: store.directory))
+        case .accountSetupStatus(let account):
+            return try encoder.encode(AccountSetupStatus.read(account, peers: store.read().accounts))
+        case .saveAccount(let account):
+            return try encoder.encode(store.update { try AccountProfiles.save(account, to: &$0) })
+        case .discoverAccounts:
+            return try encoder.encode(store.discoverAccounts())
         case .claudeStatus(let account, let primary):
             return try encoder.encode(ClaudeConnection.check(account, primary: primary))
         case .desktopApp(let account): return try encoder.encode(Launch.desktopApplication(for: account)?.path)
@@ -272,8 +288,7 @@ public struct HostAccess: Sendable {
             let expanded = (path as NSString).expandingTildeInPath
             return try encoder.encode(expanded.hasPrefix("/") && expanded.hasSuffix(".app") && Bundle(path: expanded)?.executableURL != nil)
         case .profile(let account):
-            return try encoder.encode(URL(fileURLWithPath: Commands.profile(account) ?? URL.homeDirectory.appending(path: ".claude").path)
-                .standardizedFileURL.resolvingSymlinksInPath().path)
+            return try encoder.encode(AccountProfiles.profileKey(account))
         case .plannerHasKey(let provider): return try encoder.encode(PlannerKeychain.read(provider) != nil)
         case .plannerSetKey(let provider, let key): try PlannerKeychain.write(key, provider: provider)
         case .plannerRemoveKey(let provider): try PlannerKeychain.remove(provider)

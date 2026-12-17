@@ -13,7 +13,7 @@ public enum Launch {
         guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !prompt.contains("\u{0}") else { throw DeckError("Write a valid task prompt.") }
 
-        let actualDesktop = desktop && account.provider.desktop
+        let actualDesktop = desktop && account.supportsDesktop
         if !actualDesktop && prompt.utf8.count > 95_000 { throw DeckError("Keep terminal prompts under 95 KB.") }
         var reference = ""
         let task = "Role: \(role.rawValue)\n\n\(prompt)"
@@ -39,12 +39,9 @@ public enum Launch {
 
     public static func desktopApplication(for account: Account, home: URL = .homeDirectory) -> URL? {
         guard account.provider == .claude else { return nil }
-        if let path = account.desktopAppPath, !path.isEmpty {
-            return URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
-        }
-        guard account.id == "claude-b" else { return nil }
-        let existing = home.appending(path: "Applications/Claude (Account 2).app", directoryHint: .isDirectory)
-        return FileManager.default.fileExists(atPath: existing.path) ? existing : nil
+        guard let path = account.desktopAppPath, !path.isEmpty else { return nil }
+        let resolved = AccountProfiles.expand(path, home: home)
+        return URL(fileURLWithPath: resolved, isDirectory: true)
     }
 
     static func draftURL(provider: Provider, task: String, path: String) -> URL? {
@@ -141,15 +138,14 @@ public enum Launch {
     public static func signIn(_ account: Account, email: String? = nil) async throws {
         var arguments = ["login"]
         if account.provider == .claude {
-            if account.id == "claude-b" {
-                guard let profile = Commands.profile(account), profile.hasPrefix("/"),
-                      URL(fileURLWithPath: profile).standardizedFileURL.resolvingSymlinksInPath()
-                        != URL.homeDirectory.appending(path: ".claude").standardizedFileURL.resolvingSymlinksInPath() else {
-                    throw DeckError("Set a separate absolute Claude Code directory before signing in.")
-                }
-            }
             arguments = ["auth", "login", "--claudeai"]
             if let email, !email.isEmpty { arguments += ["--email=\(email)"] }
+        }
+        _ = try Commands.binary(account)
+        if let profile = Commands.profile(account) {
+            guard profile.hasPrefix("/") else { throw DeckError("Choose an absolute CLI profile directory.") }
+            try FileManager.default.createDirectory(at: URL(fileURLWithPath: profile), withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
         }
         try await terminal(account, arguments: arguments, path: FileManager.default.homeDirectoryForCurrentUser.path)
     }
@@ -176,8 +172,8 @@ public enum Launch {
                                    "GEMINI_API_KEY", "META_API_KEY", "XAI_API_KEY", "GROK_API_KEY",
                                    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"])
         content += "unset \(unset.sorted().joined(separator: " "))\n"
-        if let profile = Commands.profile(account) {
-            content += "export CLAUDE_CONFIG_DIR=\(quote(profile))\n"
+        if let variable = account.provider.profileVariable, let profile = Commands.environment(account)[variable] {
+            content += "export \(variable)=\(quote(profile))\n"
         }
         content += "cd -- \(quote(path)) || exit 1\nexec \(command)\n"
         do {

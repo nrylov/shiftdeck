@@ -65,9 +65,10 @@ public enum Sessions {
         guard let rows = result["data"] as? [Usage.Object] else { return [] }
         return rows.compactMap { row in
             guard let id = uuid(row["id"]), row["ephemeral"] as? Bool != true else { return nil }
-            return RecentSession(accountID: account.id, reference: "codex://threads/\(id)",
+            let useDesktop = account.supportsDesktop
+            return RecentSession(accountID: account.id, reference: useDesktop ? "codex://threads/\(id)" : id,
                                  title: title(row["name"], row["preview"], fallback: "Codex session"),
-                                 directory: row["cwd"] as? String ?? "", updated: date(row["updatedAt"]), desktop: true)
+                                 directory: row["cwd"] as? String ?? "", updated: date(row["updatedAt"]), desktop: useDesktop)
         }
     }
 
@@ -193,22 +194,59 @@ public enum Sessions {
         return nil
     }
 
-    static func claudeIndex(_ account: Account, home: URL = .homeDirectory) -> URL {
-        let folder = account.id == "claude-b" ? "Claude-Account2" : "Claude"
-        let custom = account.desktopDataDirectory.flatMap { $0.isEmpty ? nil : $0 }
-        let root = custom.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
-            ?? home.appending(path: "Library/Application Support/\(folder)")
-        return root.appending(path: "claude-code-sessions", directoryHint: .isDirectory)
+    static func claudeIndex(_ account: Account, home: URL = .homeDirectory) -> URL? {
+        if let custom = account.desktopDataDirectory, !custom.isEmpty {
+            return URL(fileURLWithPath: AccountProfiles.expand(custom, home: home))
+                .appending(path: "claude-code-sessions", directoryHint: .isDirectory)
+        }
+        guard account.configDirectory.isEmpty else { return nil }
+        return home.appending(path: "Library/Application Support/Claude/claude-code-sessions", directoryHint: .isDirectory)
     }
 
     static func claude(_ account: Account, home: URL = .homeDirectory) throws -> [RecentSession] {
-        let index = claudeIndex(account, home: home)
-        if !FileManager.default.fileExists(atPath: index.path) { return [] }
+        let desktop = try claudeDesktop(account, home: home)
+        let desktopIDs = Set(desktop.compactMap(\.cliID))
+        let profile = AccountProfiles.profileKey(account, home: home) ?? home.appending(path: ".claude").path
+        let projects = URL(fileURLWithPath: profile).appending(path: "projects")
+        let fm = FileManager.default
+        var cli: [(file: URL, id: String, date: Date)] = []
+        if let entries = fm.enumerator(at: projects, includingPropertiesForKeys: [.contentModificationDateKey],
+                                      options: [.skipsHiddenFiles, .skipsPackageDescendants]) {
+            for case let file as URL in entries {
+                if entries.level == 2 { entries.skipDescendants() }
+                guard entries.level == 2, file.pathExtension == "jsonl",
+                      let id = uuid(file.deletingPathExtension().lastPathComponent), !desktopIDs.contains(id),
+                      let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate else { continue }
+                cli.append((file, id, date))
+            }
+        }
+        let recent = cli.sorted { $0.date > $1.date }.prefix(24).compactMap { session -> RecentSession? in
+            guard let handle = try? FileHandle(forReadingFrom: session.file) else { return nil }
+            defer { try? handle.close() }
+            let data = (try? handle.read(upToCount: 64 * 1024)) ?? Data()
+            let rows = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).compactMap { Usage.json(String($0)) }
+            let firstPrompt = rows.lazy.filter { $0["type"] as? String == "user" && $0["isMeta"] as? Bool != true }
+                .compactMap { row -> String? in
+                    let content = (row["message"] as? Usage.Object)?["content"]
+                    if let text = content as? String { return text }
+                    return (content as? [Usage.Object])?.first { $0["type"] as? String == "text" }?["text"] as? String
+                }
+                .first { !$0.hasPrefix("<") }
+            let cwd = rows.lazy.compactMap { $0["cwd"] as? String }.first ?? ""
+            return RecentSession(accountID: account.id, reference: session.id,
+                title: title(firstPrompt, nil, fallback: "Claude Code session"),
+                directory: cwd, updated: session.date, desktop: false)
+        }
+        return Array(sorted(desktop.map(\.session) + recent).prefix(30))
+    }
+
+    private static func claudeDesktop(_ account: Account, home: URL) throws -> [(session: RecentSession, cliID: String?)] {
+        guard let index = claudeIndex(account, home: home), FileManager.default.fileExists(atPath: index.path) else { return [] }
         guard let entries = FileManager.default.enumerator(at: index, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
                                                             options: [.skipsHiddenFiles, .skipsPackageDescendants]) else {
             throw DeckError("Claude’s desktop session index is unavailable.")
         }
-        let rows: [RecentSession] = entries.compactMap { entry in
+        return entries.compactMap { entry in
             guard entries.level == 3, let file = entry as? URL, file.lastPathComponent.hasPrefix("local_"),
                   file.pathExtension == "json", let props = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
                   props.isRegularFile == true, (props.fileSize ?? Int.max) < 1_000_000,
@@ -217,12 +255,12 @@ public enum Sessions {
                   row["isArchived"] as? Bool != true,
                   let identifier = row["sessionId"] as? String,
                   identifier.hasPrefix("local_"), uuid(String(identifier.dropFirst(6))) != nil else { return nil }
-            return RecentSession(accountID: account.id, reference: "claude://claude.ai/epitaxy/\(identifier)",
+            let session = RecentSession(accountID: account.id, reference: "claude://claude.ai/epitaxy/\(identifier)",
                                  title: title(row["title"], nil, fallback: "Claude Code session"),
                                  directory: row["cwd"] as? String ?? "",
                                  updated: date(row["lastActivityAt"] ?? row["createdAt"]), desktop: true)
+            return (session, uuid(row["cliSessionId"]))
         }
-        return Array(sorted(rows).prefix(30))
     }
 
     static func antigravityRows(_ output: String, account: Account) -> [RecentSession] {

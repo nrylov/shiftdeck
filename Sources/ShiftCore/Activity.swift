@@ -247,7 +247,7 @@ public struct ActivityReader: Sendable {
         var cliID = identifier(value)
         var remoteID: String?
         var status: String?
-        if value.hasPrefix("local_"), identifier(String(value.dropFirst(6))) != nil,
+        if value.hasPrefix("local_"), identifier(String(value.dropFirst(6))) != nil, let index,
            let matches = FileManager.default.enumerator(at: index, includingPropertiesForKeys: nil,
                                                         options: [.skipsHiddenFiles]) {
             for case let file as URL in matches where matches.level == 3 && file.lastPathComponent == value + ".json" {
@@ -261,8 +261,10 @@ public struct ActivityReader: Sendable {
             }
         }
         let reply = remoteID.map(SessionReply.claude)
-        let roots = [Commands.profile(account).map { URL(fileURLWithPath: $0).appending(path: "projects") },
-                     home.appending(path: ".claude/projects")].compactMap { $0 }
+        let profile = AccountProfiles.profileKey(account, home: home) ?? home.appending(path: ".claude").path
+        let common = home.appending(path: ".claude/projects")
+        var roots = [URL(fileURLWithPath: profile).appending(path: "projects")]
+        if value.hasPrefix("local_"), cliID != nil, roots[0] != common { roots.append(common) }
         var transcript: URL?
         if let cliID {
             for root in roots where transcript == nil {

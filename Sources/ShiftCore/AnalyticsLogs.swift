@@ -40,8 +40,8 @@ struct AnalyticsLogs {
         let location = store.directory.appending(path: "analytics-v1.json")
         let old = (try? Data(contentsOf: location)).flatMap { try? JSONDecoder().decode(Cache.self, from: $0) }
         let zone = calendar.timeZone.identifier
-        var cache = old.flatMap { $0.timeZone == zone && $0.version == 3 ? $0 : nil }
-            ?? Cache(version: 3, timeZone: zone, files: [:])
+        var cache = old.flatMap { $0.timeZone == zone && $0.version == 4 ? $0 : nil }
+            ?? Cache(version: 4, timeZone: zone, files: [:])
         cache.files = cache.files.filter { $0.value.modified >= now.addingTimeInterval(-95 * 86_400) }
         let claudeOwners = claudeDesktopOwners(accounts)
         var results: [String: Measurement] = [:]
@@ -86,8 +86,7 @@ struct AnalyticsLogs {
         let roots: [URL]
         switch account.provider {
         case .codex:
-            let override = ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) }
-            let base = override ?? home.appending(path: ".codex")
+            let base = URL(fileURLWithPath: AccountProfiles.profileKey(account, home: home) ?? home.appending(path: ".codex").path)
             roots = [base.appending(path: "sessions"), base.appending(path: "archived_sessions")]
         case .claude:
             let common = home.appending(path: ".claude/projects")
@@ -176,8 +175,7 @@ struct AnalyticsLogs {
     private func claudeDesktopOwners(_ accounts: [Account]) -> [String: Set<String>] {
         var owners: [String: Set<String>] = [:]
         for account in accounts where account.provider == .claude {
-            let index = Sessions.claudeIndex(account, home: home)
-            guard let files = FileManager.default.enumerator(at: index, includingPropertiesForKeys: [.fileSizeKey],
+            guard let index = Sessions.claudeIndex(account, home: home), let files = FileManager.default.enumerator(at: index, includingPropertiesForKeys: [.fileSizeKey],
                     options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
             for case let url as URL in files where files.level == 3 && url.lastPathComponent.hasPrefix("local_") {
                 guard url.pathExtension == "json",
@@ -376,12 +374,20 @@ final class AnalyticsLogParser {
             }
         } else if row["type"] as? String == "user" {
             let result = row["toolUseResult"] as? Object
+            let interrupted = result?["interrupted"] as? Bool == true || result?["isAsync"] as? Bool == true
+            let git = result?["gitOperation"] as? Object
+            let recordedCommit = (git?["commit"] as? Object)?["sha"] as? String
             for part in message["content"] as? [Object] ?? [] where part["type"] as? String == "tool_result" {
-                guard let id = part["tool_use_id"] as? String, once("result:" + id),
-                      part["is_error"] as? Bool != true else { continue }
-                if let result, result["interrupted"] as? Bool != true, result["isAsync"] as? Bool != true,
-                   let command = commands.removeValue(forKey: id) {
-                    commandResult(command, output: result["stdout"] as? String, day: day)
+                guard let id = part["tool_use_id"] as? String, once("result:" + id) else { continue }
+                let command = commands.removeValue(forKey: id)
+                guard part["is_error"] as? Bool != true, !interrupted else { continue }
+                // Claude Desktop can record a confirmed commit without retaining its matching Bash call.
+                if let recordedCommit { creditCommit(recordedCommit, day: day) }
+                if let command {
+                    let content = (part["content"] as? [Object])?.compactMap { $0["text"] as? String }.joined(separator: "\n")
+                    let output = (result?["stdout"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                        ?? part["content"] as? String ?? content
+                    commandResult(command, output: output, day: day, countCommits: recordedCommit == nil)
                 }
             }
             guard let result, let id = row["uuid"] as? String, once("edit:" + id),
@@ -483,17 +489,22 @@ final class AnalyticsLogParser {
         return arguments.joined(separator: " ")
     }
 
-    private func commandResult(_ shell: String, output: String?, day: Date) {
+    private func creditCommit(_ sha: String, day: Date) {
+        let hash = sha.lowercased()
+        guard hash.wholeMatch(of: #/[0-9a-f]{7,64}/#) != nil, once("commit:" + hash) else { return }
+        days[day, default: WorkVolume()].commits += 1
+    }
+
+    private func commandResult(_ shell: String, output: String?, day: Date, countCommits: Bool = true) {
         var command = shell.trimmingCharacters(in: .whitespacesAndNewlines)
         if let shell = command.range(of: #"^(/bin/)?(ba|z)?sh -[l]?c ["']"#, options: .regularExpression),
            command.last == "\"" || command.last == "'" {
             command = String(command[shell.upperBound...].dropLast())
         }
-        let git = #"(?m)(^|[;\n]|&&)\s*git\s+(?:-C\s+\S+\s+)?commit(\s|$)"#
-        if command.range(of: git, options: .regularExpression) != nil, let output,
-           let range = output.range(of: #"(?m)^\[[^\]\n]+ ([0-9a-f]{7,40})\]"#, options: .regularExpression),
-           once("commit:" + String(output[range])) {
-            days[day, default: WorkVolume()].commits += 1
+        let git = #"(?m)(^|[;|(&\n])\s*(?:command\s+)?git\s+(?:(?:-C|--git-dir|--work-tree|-c)\s+(?:"[^"]+"|'[^']+'|\S+)\s+)*commit(?:\s|$)"#
+        if countCommits, command.range(of: git, options: .regularExpression) != nil, let output {
+            let headers = output.matches(of: #/(?m)^[ \t]*\[[^\]\n]+[ \t]([0-9a-fA-F]{7,64})\]/#)
+            for header in headers { creditCommit(String(header.1), day: day) }
         }
 
         // A runner summary can confirm a passing check inside a script or compound command.

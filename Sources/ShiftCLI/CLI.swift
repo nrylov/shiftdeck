@@ -9,7 +9,7 @@ Usage
   turnspan status [--demo]     Print one snapshot
   turnspan analytics [--days N] [--json]   Compare recorded usage and outcomes
   turnspan refresh [--if-due]  Poll installed subscription CLIs
-  turnspan pin TITLE URL       Save a provider session link
+  turnspan pin TITLE URL [--account ID]   Save a provider session link
   turnspan sessions [--scan]   List recent sessions and saved links
   turnspan inspect ID [--messages]   Inspect a locally discovered session
   turnspan cutoff ID PERCENT    Update a subscription cutoff
@@ -79,11 +79,18 @@ struct CLI {
         case "wrap":
             print("Write a concise Markdown handoff with exact paths, verification results and the first pending step.\n\n" + Continuation.template)
         case "pin":
-            guard arguments.count == 3 else { throw DeckError("Usage: turnspan pin TITLE URL") }
+            guard arguments.count == 3 || (arguments.count == 5 && arguments[3] == "--account") else {
+                throw DeckError("Usage: turnspan pin TITLE URL [--account ID]")
+            }
             let provider = try Launch.bookmark(arguments[2])
+            let accountID = arguments.count == 5 ? arguments[4] : nil
             try store.update { deck in
-                guard let account = deck.accounts.first(where: { $0.provider == provider }) else { return }
-                if deck.handoffs.contains(where: { $0.sessionID == arguments[2] }) { return }
+                let accounts = deck.accounts.filter { $0.provider == provider }
+                let selected = accountID.flatMap { id in accounts.first { $0.id == id } }
+                guard let account = accountID == nil && accounts.count == 1 ? accounts.first : selected else {
+                    throw DeckError(accounts.isEmpty ? "Add a \(provider.name) account first." : "Choose the matching profile with --account ID.")
+                }
+                if deck.handoffs.contains(where: { $0.sessionID == arguments[2] && $0.account.id == account.id }) { return }
                 var entry = Handoff(account: account, role: .implementer, title: arguments[1], directory: "", desktop: true)
                 entry.sessionID = arguments[2]
                 deck.handoffs.append(entry)
@@ -109,7 +116,7 @@ struct CLI {
                 $0.id == term || $0.reference == term || URL(string: $0.reference)?.lastPathComponent == term
                     || $0.title.caseInsensitiveCompare(term) == .orderedSame
             }
-            let handoff: Handoff
+            var handoff: Handoff
             if local.count == 1, let item = local.first,
                let account = deck.accounts.first(where: { $0.id == item.accountID }) {
                 handoff = item.handoff(for: account)
@@ -118,6 +125,7 @@ struct CLI {
             } else {
                 throw DeckError("Choose a unique session ID or exact title from turnspan sessions --scan.")
             }
+            if let account = deck.accounts.first(where: { $0.id == handoff.account.id }) { handoff.account = account }
             let reader = try ActivityReader.connect(handoff)
             let activity = try reader.read()
             print("\(clean(handoff.title)) · \(clean(activity.status))")

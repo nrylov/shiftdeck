@@ -32,7 +32,7 @@ Prompts, provider commands, and updates to the dashboard run on the selected hos
 
 Open **Analytics** on either Mac and choose 7, 30, or 90 days. **Plan costs** stores the monthly USD amount you enter for each account. **Work per $100** divides each selected activity count by the current monthly cost prorated across the period. Cost is approximate when a plan changes mid-period.
 
-Use **Log outcome** to credit finished implementation, review, planning, or coordination work. Tasks you mark complete in Coordinator also count. View quota windows, provider-reported token totals and cache reads, or observed additions and removals under **Trends**. Tool activity, successful checks, and detected commits give additional context. A turn or edit may represent very different effort across providers.
+Use **Log outcome** to credit finished implementation, review, planning, or coordination work. Tasks you mark complete in Coordinator also count. View quota windows, provider-reported token totals and cache reads, or observed additions and removals under **Trends**. Tool activity, successful checks, and detected commits give additional context. Claude commits are counted when a tool result records the commit hash or its command output confirms the commit. A turn or edit may represent very different effort across providers.
 
 Turnspan reads dated local logs, including separate Claude profiles and identifiable desktop sessions. Cloud-only and missing metrics stay unavailable. Large and still-importing logs are marked **Partial**. Individual files above 128 MiB are read from the tail. Analytics stores daily aggregates in the selected host’s data directory and uses the same SSH connection in remote mode. Run `turnspan analytics --days 30` for the terminal summary or add `--json` for the report.
 
@@ -84,7 +84,7 @@ Turnspan reads the available quota windows and tracks percentage points consumed
 Open **Workspace** in live mode to find existing sessions and search by title, workspace or account. The regular refresh updates the local inventory alongside usage. **Scan now** refreshes the inventory by itself, as does `turnspan sessions --scan`.
 
 - Codex lists recent threads scoped to the machine running Turnspan. On the Studio, this includes threads opened from a MacBook through Remote Control. Save a full desktop link when you want to preserve the remote-host address. Turnspan matches that bookmark to the local thread by ID.
-- Claude reads the local desktop Code session indexes for the default account and `Claude-Account2`. A custom profile can specify its desktop data directory under **Accounts → Edit**. **Open profile** activates a separate launcher, where you can select the session by title.
+- Claude reads session records from each account’s CLI profile and any linked desktop data directory. **Open profile** activates the linked launcher, where you can select the session by title.
 - Antigravity reads the desktop and CLI conversation indexes. Desktop conversations open Antigravity, where you select the matching title. Muse lists saved sessions through its session protocol and uses the running registry to offer terminal attach. Grok uses its local session list when enabled.
 
 Imported session metadata stays in the same local store as your bookmarks. Discovery reads IDs, titles, workspace paths and timestamps from provider listings or indexes.
@@ -152,17 +152,14 @@ The launch agent checks whether a refresh is due every 15 minutes. It runs in th
 | Muse Code | `muse usage --json` when the server returns an allowance | Interactive terminal |
 | Grok Build | `grok usage --json` when the local client has plan data | Interactive terminal. Enable the account when you use it. |
 
-If `~/Applications/Claude (Account 2).app` exists, Turnspan uses that launcher for the secondary Claude account. You can also select an app under **Accounts → Edit → Choose app…**. The launcher opens its own Code tab, where you select the workspace and paste the copied prompt.
+### Add or connect an account
 
-For separate quota polling, Remote Control follow-ups, and SSH runs, open **Accounts → Claude · Secondary → Edit → Connect Claude Code…**. Choose the second account in the browser. If the browser defaults to your primary account, open the URL printed in Terminal in a private window. Return to Turnspan and choose **Check sign-in** to verify the account. Your existing desktop launcher remains its own signed-in profile. The built-in secondary directory is `~/.config/shiftdeck/claude-secondary`. From an SSH login:
+Open **Accounts → Discover installed** to pick up clients already on the selected Mac. Open **Add account** to set up any supported provider. Use **Setup guide** to install a missing client, then **Open provider sign-in** to launch that provider’s official CLI sign-in. Use **Check setup** after you finish in the browser or Terminal.
 
-```sh
-CLAUDE_CONFIG_DIR="$HOME/.config/turnspan/claude-secondary" claude auth login --claudeai
-```
+Choose **Another Codex account** or **Another Claude Code account** when you need multiple subscriptions for the same provider. Turnspan suggests a separate CLI profile directory. You can also select a directory you already use. Codex uses `CODEX_HOME` and Claude Code uses `CLAUDE_CONFIG_DIR`. Sign into the account that belongs to that profile. Turnspan routes the extra Codex profile through its CLI or the in-app session view. Antigravity, Muse, and Grok use the local provider’s active sign-in.
 
-Turnspan delegates launch and inference to vendor clients. Check the client’s active account, plan and overage settings before running a task. It stores usage history, preferences, and the session links you save in `~/Library/Application Support/Turnspan`. Upgrades use the existing `~/Library/Application Support/Shiftdeck` store. Provider credentials and handoff documents stay with their respective clients and files. Each Mac has its own store.
+To pair a separate Claude Desktop launcher with a profile, open **Provider settings** while editing that account. Choose the launcher and set its desktop data folder, typically an Application Support directory containing `claude-code-sessions`. For a discovered profile without a matching launcher, you can choose one manually. The CLI profile can be signed in separately for quota monitoring and CLI sessions.
 
-- [Codex app server](https://learn.chatgpt.com/docs/app-server) and [desktop deep links](https://learn.chatgpt.com/docs/reference/commands#deep-links)
 - [Claude Code command-line reference](https://code.claude.com/docs/en/cli-reference), [configuration profiles](https://code.claude.com/docs/en/settings), and [desktop deep links](https://support.claude.com/en/articles/14729294-open-claude-desktop-with-a-link), and [sending Cloud and Remote Control follow-ups](https://code.claude.com/docs/en/claude-code-on-the-web#send-follow-ups-from-the-cli)
 - [Antigravity quota command](https://antigravity.google/docs/cli/commands/usage/) and [desktop features](https://antigravity.google/docs/features/?app=antigravity)
 - [Muse Code documentation](https://dev.meta.ai/docs/muse-code) and [Grok Build](https://x.ai/build)

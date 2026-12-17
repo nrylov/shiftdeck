@@ -12,7 +12,7 @@ struct ShiftCoreTests {
         try checks.testClaudeUsageAndResetNearNewYear()
         try checks.testUsagePayloadsAndDeepLinkValidation()
         try checks.testStoreKeepsBookmarksAndManualUpdates()
-        try checks.testSecondaryClaudeLauncher()
+        try checks.testFlexibleAccountProfiles()
         try checks.testDesktopSessionMetadataAndWorkspaceHandoff()
         try checks.testSessionActivityAndReplyTargets()
         try checks.testAntigravityDesktopDatabase()
@@ -153,7 +153,22 @@ struct ShiftCoreTests {
         let claudeRow: [String: Any] = ["type": "assistant", "requestId": "request", "message": [
             "id": "message", "stop_reason": "end_turn", "usage": ["input_tokens": 8, "cache_read_input_tokens": 90,
                 "cache_creation_input_tokens": 20, "output_tokens": 40]]]
-        let claude = try measure(.claude, rows: [claudeRow, claudeRow])
+        let resultWithCommit: [String: Any] = [
+            "type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "structured", "content": "Committed"]]],
+            "toolUseResult": ["gitOperation": ["commit": ["sha": "abcdef0123456789abcdef0123456789abcdef01"]]]
+        ]
+        let resultFailed: [String: Any] = [
+            "type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "failed", "is_error": true]]],
+            "toolUseResult": ["gitOperation": ["commit": ["sha": "112233445566"]]]
+        ]
+        let claude = try measure(.claude, rows: [claudeRow, claudeRow,
+            resultWithCommit, resultWithCommit, resultFailed,
+            ["type": "assistant", "message": ["content": [["type": "tool_use", "id": "bash", "name": "Bash",
+                "input": ["command": "git -C \"/tmp/a project\" commit -m changes"]]]]],
+            ["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "bash",
+                "content": [["type": "text", "text": "  [main 123abce] changes"]]]]]]
+        ])
+        equal(claude.commits, 2)
         equal(claude.tokens, TokenVolume(input: 118, cachedInput: 90, output: 40))
         equal(claude.completedTurns, 1)
 
@@ -201,16 +216,80 @@ struct ShiftCoreTests {
         equal(try Store(directory: Store.defaultDirectory(in: support)).read().interval, 75)
     }
 
-    func testSecondaryClaudeLauncher() throws {
+    func testFlexibleAccountProfiles() throws {
         let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
-        let discovered = home.appending(path: "Applications/Claude (Account 2).app", directoryHint: .isDirectory)
-        var account = Deck().accounts[2]
-        check(Launch.desktopApplication(for: account, home: home) == nil)
-        try FileManager.default.createDirectory(at: discovered, withIntermediateDirectories: true)
-        equal(Launch.desktopApplication(for: account, home: home)?.path, discovered.path)
-        account.desktopAppPath = "/Applications/Claude (Research).app"
-        equal(Launch.desktopApplication(for: account, home: home)?.path, "/Applications/Claude (Research).app")
+        let store = home.appending(path: "Store")
+        var deck = Deck()
+        deck.accounts = []
+        AccountProfiles.discover(in: &deck, store: store, home: home, installed: { $0 == .codex })
+        equal(deck.accounts.map(\.provider), [.codex])
+
+        let first = try AccountProfiles.newAccount(.claude, existing: deck.accounts, store: store)
+        check(first.configDirectory.isEmpty)
+        try AccountProfiles.save(first, to: &deck)
+        let second = try AccountProfiles.newAccount(.codex, existing: deck.accounts, store: store)
+        let third = try AccountProfiles.newAccount(.claude, existing: deck.accounts, store: store)
+        try AccountProfiles.save(second, to: &deck)
+        try AccountProfiles.save(third, to: &deck)
+        check(second.id != third.id && second.configDirectory != third.configDirectory)
+        equal(Commands.environment(second)["CODEX_HOME"], AccountProfiles.canonical(second.configDirectory))
+        equal(Commands.environment(third)["CLAUDE_CONFIG_DIR"], AccountProfiles.canonical(third.configDirectory))
+        check(!second.supportsDesktop)
+        check(!third.supportsDesktop)
+
+        var configured = second
+        let prototype = home.appending(path: "codex-fixture")
+        let expectedHome = AccountProfiles.canonical(second.configDirectory)
+        let script = """
+        #!/bin/sh
+        test "$CODEX_HOME" = '\(expectedHome)' || exit 3
+        read -r first
+        read -r second
+        read -r third
+        /usr/bin/printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt","planType":"pro","email":"fixture@example.com"}}}'
+        """
+        try FileManager.default.createDirectory(atPath: expectedHome, withIntermediateDirectories: true)
+        try Data(script.utf8).write(to: prototype)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: prototype.path)
+        configured.binary = prototype.path
+        let status = AccountSetupStatus.read(configured, peers: [])
+        equal(status.signedIn, true)
+        equal(status.plan, "ChatGPT Pro")
+
+        var duplicate = second
+        duplicate.configDirectory = ""
+        check((try? AccountProfiles.save(duplicate, to: &deck)) == nil)
+        check(Launch.desktopApplication(for: third, home: home) == nil)
+
+        let fakeLauncher = "/Applications/Claude (Research).app"
+        var custom = third
+        custom.desktopAppPath = fakeLauncher
+        equal(Launch.desktopApplication(for: custom, home: home)?.path, fakeLauncher)
+        check(custom.supportsDesktop)
+
+        let desktop = home.appending(path: "Library/Application Support/Research Workspace/claude-code-sessions")
+        try FileManager.default.createDirectory(at: desktop, withIntermediateDirectories: true)
+        AccountProfiles.discover(in: &deck, store: store, home: home, installed: { _ in false })
+        AccountProfiles.discover(in: &deck, store: store, home: home, installed: { _ in false })
+        equal(deck.accounts.count, 5)
+        equal(deck.accounts.last?.desktopDataDirectory.map { AccountProfiles.canonical($0) }, AccountProfiles.canonical(desktop.deletingLastPathComponent().path))
+
+        let legacy = Account(id: "claude-b", provider: .claude, name: "Claude · Secondary", plan: "",
+                             configDirectory: "~/.config/shiftdeck/claude-secondary")
+        var unconfigured = Deck()
+        unconfigured.accounts.append(legacy)
+        AccountProfiles.migrate(&unconfigured, home: home.appending(path: "empty"))
+        equal(unconfigured.accounts.filter { $0.provider == .claude }.count, 1)
+        var established = Deck()
+        established.accounts.append(legacy)
+        AccountProfiles.migrate(&established, home: home)
+        equal(established.accounts.last?.id, legacy.id)
+        equal(established.accounts.last?.desktopDataDirectory.map { AccountProfiles.canonical($0) }, AccountProfiles.canonical(desktop.deletingLastPathComponent().path))
+        equal(established.accounts.last?.configDirectory, legacy.configDirectory)
+        established.duplicateAccountIDs = [legacy.id]
+        established.record(Reading(source: "Fixture", quotas: [Quota("Weekly", used: 5)]), for: legacy.id)
+        check(established.route(.implementer, keeping: legacy.id) == nil)
     }
 
     func testDesktopSessionMetadataAndWorkspaceHandoff() throws {
@@ -224,7 +303,9 @@ struct ShiftCoreTests {
         var archived = record
         archived["isArchived"] = true
         try JSONSerialization.data(withJSONObject: archived).write(to: index.appending(path: "local_archived.json"))
-        let rows = try Sessions.claude(Deck().accounts[2], home: home)
+        var account = Account.standard(.claude)
+        account.desktopDataDirectory = home.appending(path: "Library/Application Support/Claude-Account2").path
+        let rows = try Sessions.claude(account, home: home)
         equal(rows.count, 1)
         equal(rows.first?.reference, "claude://claude.ai/epitaxy/" + id)
         equal(rows.first?.updated, Date(timeIntervalSince1970: 1797896051))
@@ -239,7 +320,7 @@ struct ShiftCoreTests {
             equal(Continuation.workspaceHandoff(in: home.path)?.path, handoff.path)
         }
         let agy = Sessions.antigravityRows("00000000-0000-4000-8000-000000000001   81.3 MB  2026-11-20 14:30  idle  Queue work",
-                                           account: Deck().accounts[3])
+                                           account: Account.standard(.antigravity))
         equal(agy.first?.title, "Queue work")
     }
 
@@ -285,8 +366,8 @@ struct ShiftCoreTests {
         CREATE TABLE conversation_summaries(conversation_id,title,preview,workspace_uris,last_modified_time,parent_conversation_id,step_count,source);
         INSERT INTO conversation_summaries VALUES('00000000-0000-4000-8000-000000000001','Desktop chat','','["file:///tmp/project"]','2026-12-16T03:10:18Z','',4,'');
         """
-        _ = try Commands.run("/usr/bin/sqlite3", [file.path, sql], account: Deck().accounts[3], timeout: 5)
-        let sessions = try Sessions.antigravity(Deck().accounts[3], home: home)
+        _ = try Commands.run("/usr/bin/sqlite3", [file.path, sql], account: Account.standard(.antigravity), timeout: 5)
+        let sessions = try Sessions.antigravity(Account.standard(.antigravity), home: home)
         equal(sessions.first?.title, "Desktop chat")
         equal(sessions.first?.directory, "/tmp/project")
         check(sessions.first?.desktop == true)
@@ -314,7 +395,7 @@ struct ShiftCoreTests {
         equal(Subscriptions.muse(["allowance": ["window": ["used": 0]]]), nil)
         var deck = Deck()
         let account = deck.accounts[0]
-        equal(deck.subscriptionLabel(for: account), account.plan)
+        equal(deck.subscriptionLabel(for: account), "Plan unavailable")
         deck.detectedPlans = [account.id: DetectedPlan(name: "ChatGPT Pro", checkedAt: .now)]
         equal(deck.subscriptionLabel(for: account), "ChatGPT Pro")
     }
@@ -437,7 +518,7 @@ struct ShiftCoreTests {
         defer { try? FileManager.default.removeItem(at: archive) }
         let olderPlan = #"{"payload":{"kind":"run","event":{"kind":"todo_snapshot_updated","items":[{"text":"Check archive","status":"completed"}]}}}"#
         try (olderPlan + "\n" + String(repeating: "x", count: 2_140_000)).write(to: archive, atomically: true, encoding: .utf8)
-        let session = Handoff(account: Deck().accounts[4], role: .implementer, title: "Archive test", directory: "", desktop: false)
+        let session = Handoff(account: Account.standard(.muse), role: .implementer, title: "Archive test", directory: "", desktop: false)
         let reader = ActivityReader(session: session, reply: nil, file: archive, workerDirectory: nil, initialStatus: nil, antigravityDB: nil)
         equal(try reader.read().checklist?.first?.text, "Check archive")
     }
@@ -576,7 +657,7 @@ struct ShiftCoreTests {
         let store = Store(directory: location)
         let link = "codex://threads/00000000-0000-4000-8000-000000000001?hostId=remote-control%3Astudio"
         try store.update { deck in
-            var entry = Handoff(account: deck.accounts[0], role: .implementer, title: "Remote session", directory: "", desktop: true)
+            var entry = Handoff(account: Account.standard(.codex), role: .implementer, title: "Remote session", directory: "", desktop: true)
             entry.sessionID = link
             deck.handoffs.append(entry)
         }
