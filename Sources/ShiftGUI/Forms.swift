@@ -370,7 +370,11 @@ struct AccountForm: View {
     var body: some View {
         SheetFrame(title: account.provider.name, subtitle: "Configure this subscription profile.") {
             TextField("Display name", text: $account.name).textFieldStyle(.roundedBorder)
-            TextField("Plan label", text: $account.plan).textFieldStyle(.roundedBorder)
+            if let plan = model.deck.detectedPlans?[account.id] {
+                Label(plan.name, systemImage: "checkmark.seal").foregroundStyle(mint)
+                    .help("Detected from the signed-in CLI on " + plan.checkedAt.formatted())
+            }
+            TextField("Fallback plan label", text: $account.plan).textFieldStyle(.roundedBorder)
             TextField("CLI path (automatic if empty)", text: $account.binary).textFieldStyle(.roundedBorder)
             if account.provider == .claude {
                 TextField("Claude config directory (default if empty)", text: $account.configDirectory)
@@ -490,6 +494,7 @@ struct AccountForm: View {
                 guard let index = deck.accounts.firstIndex(where: { $0.id == edited.id }) else { return }
                 let old = deck.accounts[index]
                 if old.binary != edited.binary || old.configDirectory != edited.configDirectory {
+                    deck.detectedPlans?[edited.id] = nil
                     deck.history[edited.id] = nil
                     deck.errors[edited.id] = nil
                     deck.lastRefresh = nil

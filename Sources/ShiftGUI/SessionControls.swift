@@ -140,7 +140,7 @@ final class SessionControls: ObservableObject {
         }
         bridge.onEvent = { [weak self] method, params in self?.receive(method, params) }
         bridge.onRequest = { [weak self] method, params, id in self?.receiveRequest(method, params, id) }
-        let info = ["name": "turnspan", "version": "0.10.0"]
+        let info = ["name": "turnspan", "version": "0.10.1"]
         if isCodex {
             _ = try await bridge.request("initialize", ["clientInfo": info], timeout: 8)
             try bridge.notify("initialized")

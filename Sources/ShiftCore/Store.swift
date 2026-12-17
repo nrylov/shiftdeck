@@ -64,23 +64,31 @@ public struct Store: Sendable {
             return deck
         }
         let started = Date.now
-        let outcomes = await withTaskGroup(of: (Account, Result<Reading, Error>).self) { group in
+        let primary = deck.accounts.first { $0.id == "claude-a" }
+        let outcomes = await withTaskGroup(of: (Account, Result<Reading, Error>, DetectedPlan?).self) { group in
             for account in deck.accounts where account.enabled {
-                group.addTask { (account, Result { try Usage.read(account) }) }
+                group.addTask {
+                    async let plan = try? Subscriptions.detect(account, primary: account.id == "claude-b" ? primary : nil)
+                    let reading = Result { try Usage.read(account) }
+                    return (account, reading, await plan)
+                }
             }
-            var values: [(Account, Result<Reading, Error>)] = []
+            var values: [(Account, Result<Reading, Error>, DetectedPlan?)] = []
             for await value in group { values.append(value) }
             return values
         }
         _ = try update { current in
             current.lastRefresh = Date.now
-            for (account, result) in outcomes where current.accounts.contains(account) {
+            var plans = current.detectedPlans ?? [:]
+            for (account, result, plan) in outcomes where current.accounts.contains(account) {
+                plans[account.id] = plan
                 if let latest = current.latest(account.id), latest.date > started { continue }
                 switch result {
                 case .success(let reading): current.record(reading, for: account.id)
                 case .failure(let error): current.errors[account.id] = error.localizedDescription
                 }
             }
+            current.detectedPlans = plans
         }
         return try await refreshSessions()
     }

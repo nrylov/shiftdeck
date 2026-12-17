@@ -634,7 +634,13 @@ struct DashboardView: View {
                     ProviderGlyph(provider: account.provider)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(account.name).fontWeight(.semibold)
-                        Text(account.plan.isEmpty ? account.provider.name : account.plan).font(.caption).foregroundStyle(muted)
+                        Text(model.deck.subscriptionLabel(for: account)).font(.caption).foregroundStyle(muted)
+                        if let plan = model.deck.detectedPlans?[account.id] {
+                            Text("Detected from the signed-in CLI").font(.caption2).foregroundStyle(mint)
+                                .help("Checked " + plan.checkedAt.formatted())
+                        } else if !account.plan.isEmpty {
+                            Text("Manual label").font(.caption2).foregroundStyle(muted)
+                        }
                     }
                     Spacer()
                     Text("Stop at \(account.ceiling)%").monospacedDigit().foregroundStyle(muted)
@@ -723,7 +729,7 @@ struct AccountCard: View {
                 ProviderGlyph(provider: account.provider)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(account.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                    Text(account.plan.isEmpty ? account.provider.name : account.plan)
+                    Text(deck.subscriptionLabel(for: account))
                         .font(.system(size: 10)).foregroundStyle(muted).lineLimit(1)
                 }
                 Spacer(minLength: 0)

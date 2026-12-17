@@ -72,6 +72,8 @@ The coordinator can route queued tasks locally without an API key. For plan gene
 3. From **Workspace**, pick **Handoff…** and describe the next task. Turnspan loads `.turnspan/handoff.md`, `.shiftdeck/handoff.md`, or `HANDOFF.md` from the workspace when available, and you can also load or paste notes yourself. Turnspan recommends keeping the current account below its cutoff. Choose **Switch now** to ask for a different one or select an account yourself.
 4. Open the next session and review the prompt. After the new session starts, save its link or ID in Turnspan so you can reopen it later.
 
+The subscription card and **Accounts** show the plan reported by the signed-in Codex, Claude, or Muse CLI. Use **Refresh** to check it again. When the CLI doesn’t report a plan, you can set a fallback label under **Accounts → Edit**. **Analytics → Plan costs** tracks what you pay independently.
+
 Turnspan reads the available quota windows and tracks percentage points consumed per hour across observations of the same window. When choosing a new account, it weighs remaining quota, projected two-hour burn, reset proximity, and your preference order for the role. Accounts at or above their cutoff and accounts with expired or stale readings are omitted from automatic selection. An independent review can exclude the author's provider. Handoffs leave existing sessions and their history in their provider apps.
 
 ## Discover existing sessions

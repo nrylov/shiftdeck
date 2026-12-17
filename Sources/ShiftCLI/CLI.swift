@@ -331,6 +331,9 @@ struct CLI {
             } else {
                 lines.append("  " + cell(account.name, 22) + "Awaiting usage")
             }
+            if deck.detectedPlans?[account.id] != nil || !account.plan.isEmpty {
+                lines.append("    Plan · " + clean(deck.subscriptionLabel(for: account)))
+            }
             if let error = deck.errors[account.id] {
                 lines.append("    " + styled(String(clean(error).prefix(max(20, width - 4))), "33"))
             }

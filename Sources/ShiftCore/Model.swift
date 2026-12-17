@@ -115,6 +115,7 @@ public struct Deck: Codable, Sendable {
     public var savedProjects: [WorkspaceProject]?
     public var developmentTasks: [DevelopmentTask]?
     public var plannerConfiguration: PlannerConfiguration?
+    public var detectedPlans: [String: DetectedPlan]?
     public var analyticsMonthlyUSD: [String: Double]?
     public var analyticsOutcomes: [MeasuredOutcome]?
     public var recentSessions: [String: [RecentSession]]?

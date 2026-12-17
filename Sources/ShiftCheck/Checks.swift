@@ -26,7 +26,8 @@ struct ShiftCoreTests {
         try checks.testSSHHostArguments()
         try checks.testAnalyticsMeasurements()
         try checks.testTaskRotationPreservesDependencies()
-        print("21 Turnspan checks passed.")
+        checks.testSubscriptionLabels()
+        print("22 Turnspan checks passed.")
         let environment = ProcessInfo.processInfo.environment
         if let echo = environment["TURNSPAN_MUSE_ECHO_WRAPPER"] ?? environment["SHIFTDECK_MUSE_ECHO_WRAPPER"] {
             try await checks.testLiveMuseEcho(binary: echo)
@@ -301,6 +302,19 @@ struct ShiftCoreTests {
             "--model", "gemini-4-neon", "--effort", "high", "--prompt-interactive=task"
         ])
         check((try? SessionOptions(model: "--unsafe").arguments(for: .grok, prompt: "task")) == nil)
+    }
+
+    func testSubscriptionLabels() {
+        equal(Subscriptions.codex(["account": ["type": "chatgpt", "planType": "pro"]]), "ChatGPT Pro")
+        equal(Subscriptions.codex(["account": ["type": "apiKey"]]), nil)
+        equal(Subscriptions.claude(plan: "max", tier: "max_20x"), "Claude Max 20×")
+        equal(Subscriptions.muse(["allowance": ["tier": "Muse Code Power Usage"]]), "Muse Code Power Usage")
+        equal(Subscriptions.muse(["allowance": ["window": ["used": 0]]]), nil)
+        var deck = Deck()
+        let account = deck.accounts[0]
+        equal(deck.subscriptionLabel(for: account), account.plan)
+        deck.detectedPlans = [account.id: DetectedPlan(name: "ChatGPT Pro", checkedAt: .now)]
+        equal(deck.subscriptionLabel(for: account), "ChatGPT Pro")
     }
 
     func testTaskRotationPreservesDependencies() throws {

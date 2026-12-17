@@ -347,7 +347,10 @@ private struct AnalyticsCosts: View {
         SheetFrame(title: "Plan costs", subtitle: "Enter the monthly amount you pay per account in USD.") {
             ForEach(model.deck.accounts) { account in
                 HStack {
-                    Text(account.name)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(account.name)
+                        Text(model.deck.subscriptionLabel(for: account)).font(.caption).foregroundStyle(muted)
+                    }
                     Spacer()
                     TextField("Monthly USD", text: Binding(get: { amounts[account.id] ?? "" }, set: { amounts[account.id] = $0 }))
                         .textFieldStyle(.roundedBorder).frame(width: 100)
