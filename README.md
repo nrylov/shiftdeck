@@ -36,9 +36,15 @@ Use **Log outcome** to credit finished implementation, review, planning, or coor
 
 Turnspan reads dated local logs, including separate Claude profiles and identifiable desktop sessions. Cloud-only and missing metrics stay unavailable. Large and still-importing logs are marked **Partial**. Individual files above 128 MiB are read from the tail. Analytics stores daily aggregates in the selected host’s data directory and uses the same SSH connection in remote mode. Run `turnspan analytics --days 30` for the terminal summary or add `--json` for the report.
 
+## Work in a project
+
+**Workspace** is the starting view. Select a project from the sidebar to filter the session list and scope new drafts to that folder. **New session** and **Handoff** open in the main window. Go back to return to the conversation or project list, or choose **Coordinate** to open the task queue for the selected project.
+
+Use **Draft plan** in Coordinator to split a goal into tasks and dependencies. Quota-aware routing proposes an account for each ready task. Use **Rotate** on an opened task to start a handoff with another account. The same task and its dependencies stay in the queue. The previous session remains in Workspace.
+
 ## Start a development session
 
-Choose **New session** for a coding task in any project. Pick a recent project or add a folder, choose a subscription manually or use the recommended account, and enter a prompt. The account-specific **Model** dropdown includes the provider default, known or discovered models, and **Custom model…** for exact IDs. Model and effort selections apply directly when Turnspan starts the provider CLI. A desktop draft opens in the provider composer, where you can choose model and effort before sending. **Preferred** uses the CLI when you specify either setting so those choices are applied.
+Choose **New session** for a coding task in any project. Pick a recent project or add a folder, choose a subscription manually or use the recommended account, and enter a prompt. The account-specific **Model** dropdown includes the provider default, known or discovered models, and **Custom model…** for exact IDs. Model and effort selections apply directly when Turnspan starts the provider CLI. A desktop draft opens in the provider composer, where you can choose model and effort before sending. **Preferred** opens the conversation in Turnspan for Codex, Muse, and Antigravity CLI. The Desktop and Terminal choices still use the provider client.
 
 The Studio CLI takes the same settings over SSH:
 
@@ -63,14 +69,14 @@ The coordinator can route queued tasks locally without an API key. For plan gene
 
 1. In **Accounts**, set a stop percentage for each subscription. The initial cutoff is 85%. Sign in to each provider's CLI and refresh. You can enter usage manually if a CLI has no reading.
 2. Ask the outgoing agent for a Markdown handoff. **Copy wrap-up request** produces a prompt that asks for the branch, work in progress, verification, and the first pending step.
-3. From **Sessions**, pick **Continue…** and describe the next task. Turnspan loads `.turnspan/handoff.md`, `.shiftdeck/handoff.md`, or `HANDOFF.md` from the workspace when available, and you can also load or paste notes yourself. Turnspan recommends keeping the current account below its cutoff. Choose **Switch now** to ask for a different one or select an account yourself.
+3. From **Workspace**, pick **Handoff…** and describe the next task. Turnspan loads `.turnspan/handoff.md`, `.shiftdeck/handoff.md`, or `HANDOFF.md` from the workspace when available, and you can also load or paste notes yourself. Turnspan recommends keeping the current account below its cutoff. Choose **Switch now** to ask for a different one or select an account yourself.
 4. Open the next session and review the prompt. After the new session starts, save its link or ID in Turnspan so you can reopen it later.
 
 Turnspan reads the available quota windows and tracks percentage points consumed per hour across observations of the same window. When choosing a new account, it weighs remaining quota, projected two-hour burn, reset proximity, and your preference order for the role. Accounts at or above their cutoff and accounts with expired or stale readings are omitted from automatic selection. An independent review can exclude the author's provider. Handoffs leave existing sessions and their history in their provider apps.
 
 ## Discover existing sessions
 
-Open **Sessions** in live mode to find existing sessions and search by title, workspace or account. The regular refresh updates the local inventory alongside usage. **Scan now** refreshes the inventory by itself, as does `turnspan sessions --scan`.
+Open **Workspace** in live mode to find existing sessions and search by title, workspace or account. The regular refresh updates the local inventory alongside usage. **Scan now** refreshes the inventory by itself, as does `turnspan sessions --scan`.
 
 - Codex lists recent threads scoped to the machine running Turnspan. On the Studio, this includes threads opened from a MacBook through Remote Control. Save a full desktop link when you want to preserve the remote-host address. Turnspan matches that bookmark to the local thread by ID.
 - Claude reads the local desktop Code session indexes for the default account and `Claude-Account2`. A custom profile can specify its desktop data directory under **Accounts → Edit**. **Open profile** activates a separate launcher, where you can select the session by title.
@@ -80,7 +86,7 @@ Imported session metadata stays in the same local store as your bookmarks. Disco
 
 ## Work in the session view
 
-Choose **Sessions → Open in Turnspan** to open a conversation in the main window. **Back** returns to your previous view with the same search and filters. The **Activity** button shows available tool and subagent records. Active in-app connections and drafts survive navigation while Turnspan is running.
+Choose **Workspace → Open in Turnspan** to open a conversation in the main window. **Back** returns to your previous view with the same search and filters. The **Activity** button shows available tool and subagent records. Active in-app connections and drafts survive navigation while Turnspan is running.
 
 - **Codex.** Choose **Turnspan** under **Open in** for a new session, or **Control here** on an existing thread. Send, steer, interrupt, and decide supported command and file approvals from the conversation. Turnspan connects to the local Codex daemon when available. A thread owned by a separate app-server process may require releasing it in that client first. **Queue follow-up** remains available where Codex accepts it.
 - **Antigravity CLI.** Choose **Turnspan** to start an ACP session, or **Control here** to resume a saved CLI conversation after exiting it in the original terminal. Stream replies, stop the turn, and decide tool permissions. Desktop conversations link back to Antigravity.
@@ -96,7 +102,7 @@ Use `turnspan inspect ID` in an SSH shell to see activity, or add `--messages` f
 
 Choose Muse under **New session** and leave **Open in** on **Preferred**, or choose **Turnspan**. Review the draft and send it from the in-app chat. It streams replies, formats Markdown, displays tool activity and subagents, and offers one-time approval, input, queue, steer, and stop controls. Replies can include headings, lists, tables, links, and code blocks with a copy button. The original Muse sandbox and approval policy still apply.
 
-For a previous Muse session, choose **Sessions → Open in Turnspan**. You can read the transcript immediately and use **Resume here** to connect to the same session. If Muse was started in a terminal-only mode, exit that terminal session first so the saved session becomes available to resume. An attachable native session can remain open in another client. Going back to the session list keeps its connection open while Turnspan is running.
+For a previous Muse session, choose **Workspace → Open in Turnspan**. You can read the transcript immediately and use **Resume here** to connect to the same session. If Muse was started in a terminal-only mode, exit that terminal session first so the saved session becomes available to resume. An attachable native session can remain open in another client. Going back to the session list keeps its connection open while Turnspan is running.
 
 - [Muse Code session protocol](https://dev.meta.ai/docs/muse-code)
 - [Muse session hosting and attachment](https://dev.meta.ai/docs/muse-code/changelog)

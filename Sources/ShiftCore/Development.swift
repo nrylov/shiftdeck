@@ -163,6 +163,7 @@ public struct DevelopmentTask: Codable, Identifiable, Sendable {
     public var phase: TaskPhase = .queued
     public var launchedSession: UUID?
     public var completedAt: Date?
+    public var pendingRotation: UUID?
     public var accountID: String?
 
     public init(title: String, prompt: String, project: WorkspaceProject, role: Role, prerequisites: [UUID] = []) {
@@ -246,6 +247,38 @@ extension Deck {
         updateTask(taskID) { task in
             task.phase = .opening
             task.accountID = accountID
+        }
+    }
+
+    public mutating func claimRotation(_ taskID: UUID, from session: UUID, to accountID: String,
+                                       token: UUID) throws {
+        guard let task = developmentTasks?.first(where: { $0.id == taskID }), task.phase == .opened,
+              task.launchedSession == session else { throw DeckError("This task’s active session changed.") }
+        guard let account = accounts.first(where: { $0.id == accountID && $0.enabled }),
+              task.accountID != account.id else { throw DeckError("Choose a different enabled account.") }
+        if task.role == .reviewer && account.provider == authorProvider(for: task) {
+            throw DeckError("Choose another provider for an independent review.")
+        }
+        updateTask(taskID) { $0.phase = .opening; $0.pendingRotation = token }
+    }
+
+    public mutating func finishRotation(_ taskID: UUID, token: UUID, session: Handoff) throws {
+        guard developmentTasks?.contains(where: { $0.id == taskID && $0.pendingRotation == token }) == true else {
+            throw DeckError("This handoff is no longer assigned to the task.")
+        }
+        updateTask(taskID) {
+            $0.phase = .opened
+            $0.pendingRotation = nil
+            $0.accountID = session.account.id
+            $0.launchedSession = session.id
+        }
+    }
+
+    public mutating func cancelRotation(_ taskID: UUID, token: UUID) {
+        updateTask(taskID) {
+            guard $0.pendingRotation == token else { return }
+            $0.pendingRotation = nil
+            $0.phase = .opened
         }
     }
 

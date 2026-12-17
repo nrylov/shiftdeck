@@ -24,8 +24,10 @@ struct SheetFrame<Content: View>: View {
 struct Compose: View {
     @ObservedObject var model: Dashboard
     let prior: Handoff?
-    var queuedTask: DevelopmentTask? = nil
-    @Environment(\.dismiss) private var dismiss
+    let queuedTask: DevelopmentTask?
+    let initialProject: String
+    let rotating: Bool
+    let dismiss: () -> Void
     @State private var role: Role = .implementer
     @State private var author: Provider?
     @State private var title = ""
@@ -46,10 +48,10 @@ struct Compose: View {
     @State private var copied = false
 
     private var recommendation: Route? {
-        if let queuedTask, role == queuedTask.role, author == nil {
+        if !rotating, let queuedTask, role == queuedTask.role, author == nil {
             return model.deck.taskAssignments()[queuedTask.id]
         }
-        return model.deck.route(role, avoiding: author, keeping: prior?.account.id, forceSwitch: forceSwitch)
+        return model.deck.route(role, avoiding: excludedAuthor, keeping: prior?.account.id, forceSwitch: rotating || forceSwitch)
     }
 
     private var excludedAuthor: Provider? {
@@ -59,7 +61,7 @@ struct Compose: View {
 
     private var account: Account? {
         choice.isEmpty ? recommendation?.account : model.deck.accounts.first {
-            $0.id == choice && $0.enabled && $0.provider != excludedAuthor
+            $0.id == choice && $0.enabled && $0.provider != excludedAuthor && (!rotating || $0.id != prior?.account.id)
         }
     }
 
@@ -76,7 +78,7 @@ struct Compose: View {
         account.map { [.muse, .codex, .antigravity].contains($0.provider) } ?? false
     }
 
-    private var inTurnspan: Bool { (supportsTurnspan && surface == "in-app") || (account?.provider == .muse && surface == "preferred") }
+    private var inTurnspan: Bool { supportsTurnspan && (surface == "in-app" || surface == "preferred") }
 
     private var desktop: Bool {
         guard let account else { return false }
@@ -86,90 +88,103 @@ struct Compose: View {
     }
 
     var body: some View {
-        SheetFrame(title: prior == nil ? "New session" : "Continue work",
-                   subtitle: prior.map { "From \($0.title) · \($0.account.name)" }
-                   ?? "Choose a project and start a coding session.", width: 700) {
-            TextField("Task title", text: $title).textFieldStyle(.roundedBorder)
-            ProjectInput(model: model, path: $folder)
-            HStack {
-                Picker("Role", selection: $role) {
-                    ForEach(Role.allCases) { Text($0.rawValue).tag($0) }
-                }.fixedSize()
-                if role == .reviewer {
-                    Picker("Author", selection: $author) {
-                        Text("Any provider").tag(nil as Provider?)
-                        ForEach(Provider.allCases, id: \.self) { Text($0.name).tag(Optional($0)) }
-                    }
-                }
-                Spacer()
-                if prior != nil { Toggle("Switch now", isOn: $forceSwitch).toggleStyle(.switch) }
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                Text(prior == nil ? "Prompt" : "Next task").font(.subheadline.weight(.semibold))
-                TextEditor(text: $task).font(.body).frame(height: 75).padding(3)
-                    .background(ink, in: RoundedRectangle(cornerRadius: 7))
-            }
-            DisclosureGroup("Handoff notes", isExpanded: $showHandoff) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Button(action: dismiss) { Label("Back", systemImage: "chevron.left") }
+                    .keyboardShortcut(.cancelAction)
+                heading(rotating ? "Rotate task" : prior == nil ? "New session" : "Hand off work",
+                        prior.map { "From \($0.title) · \($0.account.name)" }
+                        ?? "Choose an agent and workspace, then describe what you want done.")
+                TextField("Task title", text: $title).textFieldStyle(.roundedBorder)
+                ProjectInput(model: model, path: $folder).disabled(rotating)
                 HStack {
-                    Spacer()
-                    Button("Copy wrap-up request") {
-                        copy("Write a concise Markdown handoff covering these sections. Include exact file paths, decisions, verification results, and the first pending step.\n\n" + Continuation.template)
-                    }
-                    Button("Load Markdown…") {
-                        if model.remote != nil { browsingNotes = true; return }
-                        let picker = NSOpenPanel()
-                        picker.allowedContentTypes = [.plainText, UTType(filenameExtension: "md") ?? .plainText]
-                        if picker.runModal() == .OK, let url = picker.url {
-                            do { notes = try Continuation.readNotes(at: url); notesFile = url }
-                            catch { self.error = error.localizedDescription }
+                    Picker("Role", selection: $role) {
+                        ForEach(Role.allCases) { Text($0.rawValue).tag($0) }
+                    }.fixedSize().disabled(rotating)
+                    if role == .reviewer && !rotating {
+                        Picker("Author", selection: $author) {
+                            Text("Any provider").tag(nil as Provider?)
+                            ForEach(Provider.allCases, id: \.self) { Text($0.name).tag(Optional($0)) }
                         }
                     }
+                    Spacer()
+                    if prior != nil && !rotating { Toggle("Switch now", isOn: $forceSwitch).toggleStyle(.switch) }
                 }
-                TextEditor(text: $notes).font(.system(.body, design: .monospaced)).frame(height: 92).padding(3)
-                    .background(ink, in: RoundedRectangle(cornerRadius: 7))
-                if let notesFile {
-                    Text("Loaded from \(notesFile.lastPathComponent)").font(.caption).foregroundStyle(muted)
-                        .help(notesFile.path)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(prior == nil ? "Prompt" : "Next task").font(.subheadline.weight(.semibold))
+                    TextEditor(text: $task).font(.body).frame(minHeight: 112, idealHeight: 146, maxHeight: 210).padding(6)
+                        .background(panel, in: RoundedRectangle(cornerRadius: 10))
+                        .accessibilityLabel(prior == nil ? "Prompt" : "Next task")
                 }
-            }
-            HStack {
-                Picker("Account", selection: $choice) {
-                    Text(recommendation.map { "Auto · \($0.account.name)" } ?? "Auto · no eligible reading").tag("")
-                    ForEach(model.deck.accounts.filter { $0.enabled && $0.provider != excludedAuthor }) {
-                        Text($0.name).tag($0.id)
+                DisclosureGroup("Handoff notes", isExpanded: $showHandoff) {
+                    HStack {
+                        Spacer()
+                        Button("Copy wrap-up request") {
+                            copy("Write a concise Markdown handoff covering these sections. Include exact file paths, decisions, verification results, and the first pending step.\n\n" + Continuation.template)
+                        }
+                        Button("Load Markdown…") {
+                            if model.remote != nil { browsingNotes = true; return }
+                            let picker = NSOpenPanel()
+                            picker.allowedContentTypes = [.plainText, UTType(filenameExtension: "md") ?? .plainText]
+                            if picker.runModal() == .OK, let url = picker.url {
+                                do { notes = try Continuation.readNotes(at: url); notesFile = url }
+                                catch { self.error = error.localizedDescription }
+                            }
+                        }
+                    }
+                    TextEditor(text: $notes).font(.system(.body, design: .monospaced)).frame(height: 92).padding(3)
+                        .background(ink, in: RoundedRectangle(cornerRadius: 7))
+                    if let notesFile {
+                        Text("Loaded from \(notesFile.lastPathComponent)").font(.caption).foregroundStyle(muted)
+                            .help(notesFile.path)
                     }
                 }
-                Picker("Open in", selection: $surface) {
-                    Text("Preferred").tag("preferred")
-                    if supportsTurnspan { Text("Turnspan").tag("in-app") }
-                    if account?.provider.desktop == true {
-                        Text("Desktop").tag("desktop")
+                HStack {
+                    Picker("Account", selection: $choice) {
+                        Text(recommendation.map { "Auto · \($0.account.name)" } ?? "Auto · no eligible reading").tag("")
+                        ForEach(model.deck.accounts.filter { $0.enabled && $0.provider != excludedAuthor && (!rotating || $0.id != prior?.account.id) }) {
+                            Text($0.name).tag($0.id)
+                        }
                     }
-                    Text("Terminal").tag("terminal")
-                }.fixedSize()
+                    Picker("Open in", selection: $surface) {
+                        Text("Preferred").tag("preferred")
+                        if supportsTurnspan { Text("Turnspan").tag("in-app") }
+                        if account?.provider.desktop == true {
+                            Text("Desktop").tag("desktop")
+                        }
+                        Text("Terminal").tag("terminal")
+                    }.fixedSize()
+                }
+                if let account {
+                    AgentModelPicker(account: account, demo: model.demo, host: model.host, modelID: $modelID, effort: $effort)
+                        .id(account.id)
+                }
+                if let account {
+                    Text(detail(account)).font(.caption).foregroundStyle(muted).fixedSize(horizontal: false, vertical: true)
+                }
+                if let error { Text(error).foregroundStyle(.orange).font(.caption) }
+                HStack {
+                    Button("Cancel", role: .cancel) { dismiss() }
+                    Spacer()
+                    Button(copied ? "Copied" : "Copy prompt") { copy(prompt); copied = true }
+                        .disabled(task.isEmpty && notes.isEmpty)
+                    Button(working ? "Opening…" : inTurnspan ? "Open in Turnspan" : desktop ? "Open desktop draft" : "Start in Terminal") { launch() }
+                        .buttonStyle(DeckPrimaryButton())
+                        .disabled(account == nil || working || folder.isEmpty || (!inTurnspan && task.isEmpty && notes.isEmpty))
+                }
             }
-            if let account {
-                AgentModelPicker(account: account, demo: model.demo, host: model.host, modelID: $modelID, effort: $effort)
-                    .id(account.id)
-            }
-            if let account {
-                Text(detail(account)).font(.caption).foregroundStyle(muted).fixedSize(horizontal: false, vertical: true)
-            }
-            if let error { Text(error).foregroundStyle(.orange).font(.caption) }
-            HStack {
-                Button("Cancel", role: .cancel) { dismiss() }
-                Spacer()
-                Button(copied ? "Copied" : "Copy prompt") { copy(prompt); copied = true }
-                    .disabled(task.isEmpty && notes.isEmpty)
-                Button(working ? "Opening…" : inTurnspan ? "Open in Turnspan" : desktop ? "Open desktop draft" : "Start in Terminal") { launch() }
-                    .buttonStyle(DeckPrimaryButton())
-                    .disabled(account == nil || working || folder.isEmpty || (!inTurnspan && task.isEmpty && notes.isEmpty))
-            }
-        }.onAppear {
+            .frame(maxWidth: 780, alignment: .leading)
+            .padding(28)
+            .frame(maxWidth: .infinity)
+            .disabled(working)
+        }
+        .background(ink)
+        .onAppear {
             if let prior {
                 role = prior.role
                 title = prior.title
                 folder = prior.directory
+                if rotating, let queuedTask { task = queuedTask.prompt }
                 if account?.provider == prior.account.provider {
                     modelID = prior.options?.model ?? ""
                     effort = prior.options?.effort
@@ -180,6 +195,8 @@ struct Compose: View {
                 task = queuedTask.prompt
                 folder = queuedTask.project.path
                 role = queuedTask.role
+            } else {
+                folder = initialProject
             }
         }
         .task(id: folder) { await findNotes() }
@@ -263,11 +280,18 @@ struct Compose: View {
         error = nil
         Task {
             defer { working = false }
+            let rotationToken = UUID()
             var claimed = false
             var opened = false
             do {
                 if let queuedTask {
-                    try await model.write { try $0.claim(queuedTask.id, accountID: account.id, role: role) }
+                    try await model.write {
+                        if rotating, let prior {
+                            try $0.claimRotation(queuedTask.id, from: prior.id, to: account.id, token: rotationToken)
+                        } else {
+                            try $0.claim(queuedTask.id, accountID: account.id, role: role)
+                        }
+                    }
                     claimed = true
                 }
                 let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -299,7 +323,9 @@ struct Compose: View {
                 try await model.write { deck in
                     deck.remember(session.directory)
                     deck.handoffs.append(session)
-                    if let queuedTask {
+                    if let queuedTask, rotating {
+                        try deck.finishRotation(queuedTask.id, token: rotationToken, session: session)
+                    } else if let queuedTask {
                         deck.updateTask(queuedTask.id) {
                             $0.phase = .opened
                             $0.launchedSession = session.id
@@ -314,10 +340,16 @@ struct Compose: View {
                 dismiss()
             } catch {
                 if claimed && !opened, let queuedTask {
-                    model.save { $0.updateTask(queuedTask.id) { $0.phase = .queued; $0.accountID = nil } }
+                    model.save {
+                        if rotating { $0.cancelRotation(queuedTask.id, token: rotationToken) }
+                        else { $0.updateTask(queuedTask.id) { $0.phase = .queued; $0.accountID = nil } }
+                    }
                 }
                 self.error = opened ? "The provider opened the session, but Turnspan couldn’t save its record." : error.localizedDescription
-                if opened && inTurnspan { dismiss() }
+                if opened && inTurnspan {
+                    model.problem = self.error
+                    dismiss()
+                }
             }
         }
     }

@@ -25,7 +25,8 @@ struct ShiftCoreTests {
         try checks.testStoreDirectoryAcrossRename()
         try checks.testSSHHostArguments()
         try checks.testAnalyticsMeasurements()
-        print("20 Turnspan checks passed.")
+        try checks.testTaskRotationPreservesDependencies()
+        print("21 Turnspan checks passed.")
         let environment = ProcessInfo.processInfo.environment
         if let echo = environment["TURNSPAN_MUSE_ECHO_WRAPPER"] ?? environment["SHIFTDECK_MUSE_ECHO_WRAPPER"] {
             try await checks.testLiveMuseEcho(binary: echo)
@@ -300,6 +301,36 @@ struct ShiftCoreTests {
             "--model", "gemini-4-neon", "--effort", "high", "--prompt-interactive=task"
         ])
         check((try? SessionOptions(model: "--unsafe").arguments(for: .grok, prompt: "task")) == nil)
+    }
+
+    func testTaskRotationPreservesDependencies() throws {
+        var deck = Deck.demo()
+        let project = try unwrap(WorkspaceProject(path: "/tmp/rotation"))
+        let original = Handoff(account: deck.accounts[0], role: .implementer, title: "Implement",
+                               directory: project.path, desktop: false)
+        let next = Handoff(account: deck.accounts[1], role: .implementer, title: "Implement",
+                           directory: project.path, desktop: false)
+        var work = DevelopmentTask(title: "Implement", prompt: "Finish the work", project: project, role: .implementer)
+        work.phase = .opened
+        work.accountID = original.account.id
+        work.launchedSession = original.id
+        let review = DevelopmentTask(title: "Review", prompt: "Review the change", project: project, role: .reviewer,
+                                     prerequisites: [work.id])
+        deck.developmentTasks = [work, review]
+        let token = UUID()
+        try deck.claimRotation(work.id, from: original.id, to: next.account.id, token: token)
+        check(!deck.isReady(review))
+        check((try? deck.claimRotation(work.id, from: original.id, to: next.account.id, token: UUID())) == nil)
+        deck.cancelRotation(work.id, token: token)
+        equal(deck.developmentTasks?.first?.launchedSession, original.id)
+        try deck.claimRotation(work.id, from: original.id, to: next.account.id, token: token)
+        try deck.finishRotation(work.id, token: token, session: next)
+        equal(deck.developmentTasks?.first?.launchedSession, next.id)
+        equal(deck.developmentTasks?.first?.accountID, next.account.id)
+        equal(deck.authorProvider(for: review), .claude)
+        check(!deck.isReady(review))
+        deck.updateTask(work.id) { $0.phase = .completed }
+        check(deck.isReady(review))
     }
 
     func testCoordinatorAssignmentsAndBatches() throws {

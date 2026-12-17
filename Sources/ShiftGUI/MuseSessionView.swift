@@ -5,6 +5,7 @@ struct MuseSessionView: View {
     @ObservedObject var conversation: MuseConversation
     let demo: Bool
     let back: () -> Void
+    let handoff: () -> Void
     @State private var showActivity = false
     @State private var follow = true
     @State private var providerModels: [AgentModel] = []
@@ -55,6 +56,7 @@ struct MuseSessionView: View {
                     }
                 } label: { Label(conversation.host.remote == nil ? "Open in Terminal" : "Open on host", systemImage: "terminal") }.disabled(demo)
             }
+            Button("Handoff…", action: handoff)
             Button { showActivity.toggle() } label: { Label("Activity", systemImage: "sidebar.right") }
         }.padding(16)
     }

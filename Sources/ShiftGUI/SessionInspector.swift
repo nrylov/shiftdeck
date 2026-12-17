@@ -15,6 +15,7 @@ struct SessionInspector: View {
     @ObservedObject var controls: SessionControls
     let demo: Bool
     let back: () -> Void
+    let handoff: () -> Void
     private var session: Handoff { controls.session }
     @State private var showActivity = false
     @State private var reader: ActivityReader?
@@ -67,6 +68,7 @@ struct SessionInspector: View {
             } label: {
                 Label(openLabel, systemImage: "arrow.up.right.square")
             }.disabled(demo)
+            Button("Handoff…", action: handoff)
             Button {
                 showActivity.toggle()
             } label: { Label("Activity", systemImage: "sidebar.right") }

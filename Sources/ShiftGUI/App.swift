@@ -189,7 +189,7 @@ final class Dashboard: ObservableObject {
 }
 
 enum Page: String, CaseIterable {
-    case overview = "Overview", analytics = "Analytics", sessions = "Sessions", coordinator = "Coordinator", accounts = "Accounts", routing = "Routing"
+    case sessions = "Workspace", coordinator = "Coordinator", overview = "Subscriptions", analytics = "Analytics", accounts = "Accounts", routing = "Routing"
     var icon: String {
         switch self {
         case .overview: "rectangle.grid.2x2"
@@ -239,7 +239,7 @@ struct DashboardView: View {
         .flatMap { NSImage(contentsOf: $0) }
     @ObservedObject var model: Dashboard
     let switchHost: () -> Void
-    @State private var page: Page = .overview
+    @State private var page: Page = .sessions
     @State private var compose = false
     @State private var prior: Handoff?
     @State private var queuedTask: DevelopmentTask?
@@ -250,10 +250,12 @@ struct DashboardView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sessionSearch = ""
     @State private var sessionAccount = ""
+    @State private var project = ""
+    @State private var rotation = false
 
     var body: some View {
         HStack(spacing: 0) {
-            sidebar
+            sidebar.disabled(compose)
             Rectangle().fill(rule).frame(width: 1)
             VStack(spacing: 0) {
                 toolbar
@@ -284,11 +286,11 @@ struct DashboardView: View {
                             case .analytics: AnalyticsView(model: model)
                             case .sessions: sessions
                             case .coordinator:
-                                CoordinatorView(model: model) { item in
-                                    prior = nil
-                                    queuedTask = item
-                                    compose = true
-                                }
+                                CoordinatorView(model: model, project: $project, open: { item in
+                                    beginCompose(task: item)
+                                }, rotate: { item, session in
+                                    beginCompose(from: session, task: item, rotate: true)
+                                })
                             case .accounts: accounts
                             case .routing: routing
                             }
@@ -297,17 +299,28 @@ struct DashboardView: View {
                         .padding(28)
                         .frame(maxWidth: .infinity)
                     }
-                    .allowsHitTesting(model.sessionPage == nil)
-                    .accessibilityHidden(model.sessionPage != nil)
-                    .opacity(model.sessionPage == nil ? 1 : 0)
+                    .allowsHitTesting(model.sessionPage == nil && !compose)
+                    .accessibilityHidden(model.sessionPage != nil || compose)
+                    .opacity(model.sessionPage == nil && !compose ? 1 : 0)
 
-                    if let session = model.sessionPage {
+                    if compose {
+                        Compose(model: model, prior: prior, queuedTask: queuedTask, initialProject: project,
+                                rotating: rotation) {
+                            compose = false
+                            model.presentPendingSession()
+                        }
+                        .transition(.opacity)
+                    } else if let session = model.sessionPage {
                         Group {
                             switch session {
                             case .muse(let conversation):
-                                MuseSessionView(conversation: conversation, demo: model.demo, back: closeSession)
+                                MuseSessionView(conversation: conversation, demo: model.demo, back: closeSession) {
+                                    beginCompose(from: conversation.session)
+                                }
                             case .provider(let controls):
-                                SessionInspector(controls: controls, demo: model.demo, back: closeSession)
+                                SessionInspector(controls: controls, demo: model.demo, back: closeSession) {
+                                    beginCompose(from: controls.session)
+                                }
                             }
                         }
                         .id(session.id)
@@ -325,10 +338,10 @@ struct DashboardView: View {
                 try? await Task.sleep(for: .seconds(60))
             }
         }
+        .task { await model.scan() }
         .onChange(of: page) { _, value in
             if value == .sessions { Task { await model.scan() } }
         }
-        .sheet(isPresented: $compose, onDismiss: model.presentPendingSession) { Compose(model: model, prior: prior, queuedTask: queuedTask) }
         .sheet(isPresented: $bookmark) { BookmarkForm(model: model) }
         .sheet(item: $editing) { AccountForm(model: model, account: $0) }
         .sheet(item: $manual) { ReadingForm(model: model, account: $0) }
@@ -336,6 +349,14 @@ struct DashboardView: View {
         .alert("Turnspan", isPresented: Binding(get: { model.problem != nil }, set: { if !$0 { model.problem = nil } })) {
             Button("OK") { model.problem = nil }
         } message: { Text(model.problem ?? "") }
+    }
+
+    private func beginCompose(from session: Handoff? = nil, task: DevelopmentTask? = nil, rotate: Bool = false) {
+        guard !compose else { return }
+        prior = session
+        queuedTask = task
+        rotation = rotate
+        compose = true
     }
 
     private func closeSession() { model.sessionPage = nil }
@@ -366,7 +387,49 @@ struct DashboardView: View {
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
-            Spacer()
+            if !model.deck.projects.isEmpty {
+                Divider().overlay(rule).padding(.top, 4)
+                Text("PROJECTS").font(.caption2.weight(.semibold)).foregroundStyle(muted).padding(.horizontal, 12)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(model.deck.projects.prefix(20)) { item in
+                            Button {
+                                closeSession()
+                                project = item.path
+                                page = .sessions
+                                sessionSearch = ""
+                                sessionAccount = ""
+                            } label: {
+                                Label(item.name, systemImage: "folder")
+                                    .font(.caption).lineLimit(1)
+                                    .foregroundStyle(page == .sessions && project == item.path ? mint : muted)
+                                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 7)
+                                    .background(page == .sessions && project == item.path ? mint.opacity(0.10) : .clear,
+                                                in: RoundedRectangle(cornerRadius: 7))
+                            }.buttonStyle(.plain).help(item.path)
+                            if page == .sessions && item.path == project {
+                                ForEach(projectThreads(item.path)) { recent in
+                                    if let thread = recentHandoff(recent) {
+                                        Button {
+                                            model.openSession(thread)
+                                        } label: {
+                                            HStack(spacing: 6) {
+                                                Circle().fill(thread.account.provider.tint).frame(width: 5, height: 5)
+                                                Text(thread.title).font(.caption2).lineLimit(1)
+                                            }
+                                            .foregroundStyle(muted)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(.leading, 25).padding(.vertical, 5)
+                                            .contentShape(Rectangle())
+                                        }.buttonStyle(.plain).help(thread.title)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(minLength: 0)
             Divider().overlay(rule)
             HStack(alignment: .center, spacing: 8) {
                 Circle().fill(mint).frame(width: 6, height: 6)
@@ -384,12 +447,12 @@ struct DashboardView: View {
 
     var toolbar: some View {
         HStack(spacing: 12) {
-            Text(model.sessionPage == nil ? page.rawValue : "Session").font(.system(size: 13, weight: .semibold)).foregroundStyle(muted)
+            Text(compose ? "Draft" : model.sessionPage == nil ? page.rawValue : "Session").font(.system(size: 13, weight: .semibold)).foregroundStyle(muted)
             Spacer()
             Button(action: switchHost) {
                 Label(model.remote == nil ? "This Mac" : model.hostName,
                       systemImage: model.remote == nil ? "desktopcomputer" : "network")
-            }.help("Choose the Mac that runs your sessions")
+            }.help("Choose the Mac that runs your sessions").disabled(compose)
             if let notice = model.notice {
                 Text(notice).font(.caption).foregroundStyle(mint)
             } else if let last = model.deck.lastRefresh {
@@ -400,9 +463,10 @@ struct DashboardView: View {
             } label: {
                 Label(model.refreshing ? "Checking…" : "Refresh", systemImage: "arrow.clockwise")
             }.disabled(model.refreshing).controlSize(.large)
-            Button { prior = nil; queuedTask = nil; compose = true } label: {
+            Button { beginCompose() } label: {
                 Label("New session", systemImage: "plus")
-            }.buttonStyle(DeckPrimaryButton())
+            }.buttonStyle(DeckPrimaryButton()).disabled(compose)
+                .keyboardShortcut("n", modifiers: [.command, .shift])
         }.padding(.horizontal, 28).padding(.top, 22).padding(.bottom, 12)
     }
 
@@ -443,12 +507,18 @@ struct DashboardView: View {
     var sessions: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                heading("Sessions", "Reopen saved sessions or pass their work to the next account.")
+                heading(project.isEmpty ? "Workspace" : URL(fileURLWithPath: project).lastPathComponent,
+                        project.isEmpty ? "Start or resume a session across your agents." : project)
                 Spacer()
+                Button { page = .coordinator } label: { Label("Coordinate", systemImage: "point.3.connected.trianglepath.dotted") }
                 Button { bookmark = true } label: { Label("Bookmark link", systemImage: "bookmark") }
             }
             HStack {
                 TextField("Search sessions", text: $sessionSearch).textFieldStyle(.roundedBorder)
+                Picker("Project", selection: $project) {
+                    Text("All projects").tag("")
+                    ForEach(model.deck.projects) { Text($0.name).tag($0.path) }
+                }.fixedSize()
                 Picker("Account", selection: $sessionAccount) {
                     Text("All accounts").tag("")
                     ForEach(model.deck.accounts.filter(\.enabled)) { Text($0.name).tag($0.id) }
@@ -466,21 +536,14 @@ struct DashboardView: View {
             let sessions = Sessions.sorted(model.deck.recentSessions?.values.flatMap { $0 } ?? []).filter {
                 matches($0.title, directory: $0.directory, accountID: $0.accountID)
             }
-            Text("Recent on this Mac").font(.headline)
+            Text("Recent sessions").font(.headline)
             if sessions.isEmpty {
                 Text(model.demo ? "Switch to live data to find your sessions." : "No matching provider sessions.")
                     .foregroundStyle(muted).padding(.vertical, 6)
             }
             LazyVStack(spacing: 7) {
                 ForEach(sessions) { session in
-                    if let account = model.deck.accounts.first(where: { $0.id == session.accountID && $0.enabled }) {
-                        let matching = model.deck.handoffs.first {
-                            !$0.sessionID.isEmpty && ($0.sessionID == session.reference
-                                || $0.account.id == session.accountID && account.provider == .codex
-                                && URL(string: $0.sessionID)?.path == URL(string: session.reference)?.path)
-                        }
-                        sessionRow(session.handoff(for: account, reference: matching?.sessionID), recent: true)
-                    }
+                    if let record = recentHandoff(session) { sessionRow(record, recent: true) }
                 }
             }
             ForEach(model.deck.accounts.filter { $0.enabled && (sessionAccount.isEmpty || sessionAccount == $0.id) }) { account in
@@ -489,6 +552,30 @@ struct DashboardView: View {
                 }
             }
         }
+    }
+
+    private func recentHandoff(_ recent: RecentSession) -> Handoff? {
+        guard let account = model.deck.accounts.first(where: { $0.id == recent.accountID && $0.enabled }) else { return nil }
+        let bookmark = model.deck.handoffs.first { saved in
+            guard saved.account.id == account.id, !saved.sessionID.isEmpty else { return false }
+            if saved.sessionID == recent.reference { return true }
+            guard account.provider == .codex, let id = Self.providerThreadID(recent.reference) else { return false }
+            return Self.providerThreadID(saved.sessionID) == id
+        }
+        var record = recent.handoff(for: account, reference: bookmark?.sessionID)
+        if let bookmark { record.id = bookmark.id }
+        else if let id = Self.providerThreadID(recent.reference) { record.id = id }
+        return record
+    }
+
+    private static func providerThreadID(_ reference: String) -> UUID? {
+        UUID(uuidString: URL(string: reference)?.lastPathComponent ?? reference)
+    }
+
+    private func projectThreads(_ path: String) -> [RecentSession] {
+        let accounts = Set(model.deck.accounts.filter(\.enabled).map(\.id))
+        let recent = Sessions.sorted(model.deck.recentSessions?.values.flatMap { $0 } ?? [])
+        return Array(recent.lazy.filter { $0.directory == path && accounts.contains($0.accountID) }.prefix(4))
     }
 
     private func matches(_ title: String, directory: String, accountID: String) -> Bool {
@@ -513,7 +600,7 @@ struct DashboardView: View {
             } else {
                 Button("Open in Turnspan") { model.openSession(session) }
             }
-            Button("Continue…") { prior = session; queuedTask = nil; compose = true }
+            Button("Handoff…") { beginCompose(from: session) }
             Menu {
                 if !session.sessionID.isEmpty {
                     Button(model.remote != nil ? "Open on host" : session.account.provider == .muse ? "Open in Terminal" : "Open in provider") { model.reopen(session) }

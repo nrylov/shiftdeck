@@ -4,12 +4,13 @@ import SwiftUI
 
 struct CoordinatorView: View {
     @ObservedObject var model: Dashboard
+    @Binding var project: String
     let open: (DevelopmentTask) -> Void
+    let rotate: (DevelopmentTask, Handoff) -> Void
     @State private var add = false
     @State private var plan = false
     @State private var settings = false
     @State private var batch = false
-    @State private var project = ""
 
     var body: some View {
         let tasks = (model.deck.developmentTasks ?? []).filter { project.isEmpty || $0.project.path == project }
@@ -84,12 +85,22 @@ struct CoordinatorView: View {
             if ready {
                 Button("Review & open") { open(task) }
             } else if task.phase == .opened {
+                if let session = model.deck.handoffs.first(where: { $0.id == task.launchedSession }) {
+                    if !session.sessionID.isEmpty {
+                        Button("Open session") { model.openSession(session) }
+                    }
+                    Button("Rotate…") { rotate(task, session) }
+                }
                 Button("Mark complete") {
                     model.save { $0.updateTask(task.id) { $0.phase = .completed; $0.completedAt = Date.now } }
                 }
             }
             Menu {
-                if task.phase == .opening {
+                if let token = task.pendingRotation {
+                    Button("Restore previous assignment") {
+                        model.save { $0.cancelRotation(task.id, token: token) }
+                    }
+                } else if task.phase == .opening {
                     Button("Return interrupted launch to queue") {
                         model.save { $0.updateTask(task.id) { $0.phase = .queued; $0.accountID = nil } }
                     }
