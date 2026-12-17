@@ -6,13 +6,15 @@ A native macOS dashboard and terminal app for rotating coding-agent subscription
 
 ## Run on macOS
 
-Requires macOS 14 or later, a Swift toolchain, and the provider apps or CLIs you want to use. Download the app and CLI from [Releases](https://github.com/nrylov/turnspan/releases) or build from source.
+Requires macOS 14 or later, a Swift toolchain, and the provider apps or CLIs you want to use. Download the Apple Silicon disk image from [Releases](https://github.com/nrylov/turnspan/releases), open it, and drag Turnspan onto **Applications**. For a per-user install, open `~/Applications` in Finder (create the folder in your home directory if needed) and drag Turnspan there. The ZIP download also includes a standalone CLI.
 
 ```sh
 ./scripts/package.sh
 open dist/Turnspan.app
 ./dist/turnspan watch
 ```
+
+To make the drag-to-install disk image from a local build, install [uv](https://docs.astral.sh/uv/) and run `./scripts/package-dmg.sh` after `./scripts/package.sh`.
 
 The release is ad hoc signed. You can also build and sign locally with the packaging script. To explore without provider sign-ins, run `open -n dist/Turnspan.app --args --demo` or `./dist/turnspan watch --demo`.
 
