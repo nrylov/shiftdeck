@@ -10,6 +10,8 @@ struct MuseItem: Identifiable {
     var text: String
     let output: String
     let outputReference: String?
+    let date: Date?
+    let activity: SessionWork?
 
     init?(_ item: MuseClient.Object) {
         guard let id = item["itemId"] as? String, let kind = item["kind"] as? String else { return nil }
@@ -23,6 +25,32 @@ struct MuseItem: Identifiable {
             ?? item["commandText"] as? String ?? item["message"] as? String ?? ""
         output = item["visibleOutput"] as? String ?? ""
         outputReference = (item["outputRef"] as? MuseClient.Object)?["id"] as? String
+        date = (item["recordedAt"] as? String).flatMap { value in
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions.insert(.withFractionalSeconds)
+            if let date = formatter.date(from: value) { return date }
+            formatter.formatOptions.remove(.withFractionalSeconds)
+            return formatter.date(from: value)
+        }
+        if kind == "userMessage" || kind == "agentMessage" {
+            activity = nil
+        } else {
+            let tool = item["tool"] as? String ?? kind
+            let args = (item["args"] as? String).flatMap { value in
+                (try? JSONSerialization.jsonObject(with: Data(value.utf8))) as? MuseClient.Object
+            }
+            let command = (args?["command"] ?? args?["cmd"] ?? item["commandText"]) as? String
+            let path = (args?["file_path"] ?? args?["path"]) as? String
+            let labels = item["displayLabel"] as? MuseClient.Object
+            let labelKey = status == "completed" ? "done" : status == "inProgress" ? "active" : "neutral"
+            let summary = item["patchSummary"] as? MuseClient.Object
+            let display = item["bashTitle"] as? String ?? args?["description"] as? String ?? path
+                ?? labels?[labelKey] as? String ?? (text.isEmpty ? title : String(text.prefix(160)))
+            activity = SessionWork(id: id, title: display, kind: kind == "systemNotice" ? "Notice" : SessionWork.toolKind(tool),
+                state: status, updated: date, detail: command ?? item["failureReason"] as? String ?? (text == display ? nil : text),
+                output: output, added: summary?["added"] as? Int, removed: summary?["removed"] as? Int,
+                durationMs: item["durationMs"] as? Int)
+        }
     }
 
     var isMessage: Bool { kind == "userMessage" || kind == "agentMessage" }
@@ -105,6 +133,8 @@ final class MuseConversation: ObservableObject, Identifiable {
     @Published private(set) var turnID: String?
     @Published private(set) var items: [MuseItem] = []
     @Published private(set) var history: [SessionMessage] = []
+    @Published private(set) var historyWork: [SessionWork] = []
+    @Published private(set) var checklist: [SessionChecklistItem] = []
     @Published private(set) var workers: [String] = []
     @Published private(set) var tasks: [String] = []
     @Published private(set) var approvals: [MuseApproval] = []
@@ -144,6 +174,8 @@ final class MuseConversation: ObservableObject, Identifiable {
                 let snapshot: HostActivity = try await host.call(.activity(saved))
                 guard !connected, !connecting else { return }
                 history = snapshot.activity.messages
+                historyWork = snapshot.activity.work
+                checklist = snapshot.activity.checklist ?? []
                 status = terminalOnly ? "Running in Muse Terminal" : snapshot.activity.status
                 return
             }
@@ -154,6 +186,8 @@ final class MuseConversation: ObservableObject, Identifiable {
             let activity = try await Task.detached { try source.read() }.value
             guard !connected, !connecting else { return }
             history = activity.messages
+            historyWork = activity.work
+            checklist = activity.checklist ?? []
             status = terminalOnly ? "Running in Muse Terminal" : activity.status
         } catch {
             // A new or recently attached session may not yet be in the saved index.
@@ -204,6 +238,7 @@ final class MuseConversation: ObservableObject, Identifiable {
             let snapshot = (initial?["snapshot"] as? MuseClient.Object)?["state"] as? MuseClient.Object
             let savedItems = (initial?["items"] ?? snapshot?["items"]) as? [MuseClient.Object] ?? []
             items = Array(savedItems.compactMap(MuseItem.init).filter(\.isVisible).suffix(120))
+            if let list = snapshot?["todoList"] as? MuseClient.Object { replaceChecklist(list) }
             currentModel = row["modelId"] as? String
             turnID = row["activeTurnId"] as? String
             status = (row["status"] as? String)?.capitalized ?? "Connected"
@@ -316,6 +351,8 @@ final class MuseConversation: ObservableObject, Identifiable {
                   items[index].isMessage, let delta = params["delta"] as? String,
                   items[index].status != "completed" else { return }
             items[index].text.append(delta)
+        case "session/todoListChanged":
+            replaceChecklist(params)
         case "session/statusChanged":
             if let state = params["status"] as? String { status = state.capitalized }
         case "turn/started":
@@ -338,6 +375,13 @@ final class MuseConversation: ObservableObject, Identifiable {
         case "userInput/settled":
             if let id = params["userInputId"] as? String { questions.removeAll { $0.id == id } }
         default: break
+        }
+    }
+
+    private func replaceChecklist(_ value: MuseClient.Object) {
+        checklist = (value["items"] as? [MuseClient.Object] ?? []).compactMap { item in
+            guard let text = item["text"] as? String, !text.isEmpty else { return nil }
+            return SessionChecklistItem(text: text, status: item["status"] as? String ?? "pending")
         }
     }
 

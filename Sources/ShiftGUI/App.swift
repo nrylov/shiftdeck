@@ -62,6 +62,7 @@ final class Dashboard: ObservableObject {
     private var museConversations: [String: MuseConversation] = [:]
     private var providerSessions: [String: SessionControls] = [:]
     private var pendingSession: SessionPage?
+    private var dispatching = false
 
     init(host: HostAccess = HostAccess(), snapshot: HostSnapshot? = nil) {
         self.host = host
@@ -139,19 +140,92 @@ final class Dashboard: ObservableObject {
         } catch { problem = error.localizedDescription }
     }
 
-    func newMuse(_ session: Handoff, draft: String) async throws {
+    @discardableResult
+    func newMuse(_ session: Handoff, draft: String, present: Bool = true) async throws -> MuseConversation {
         let conversation = MuseConversation(session: session, draft: draft, host: host)
         try await conversation.connect(isNew: true)
         museConversations[session.sessionID.lowercased()] = conversation
-        pendingSession = .muse(conversation)
+        if present { pendingSession = .muse(conversation) }
+        return conversation
     }
 
-    func newProvider(_ session: Handoff, draft: String) async throws -> Handoff {
+    func newProvider(_ session: Handoff, draft: String, present: Bool = true) async throws -> Handoff {
         let controls = SessionControls(session: session, draft: draft, host: host)
         try await controls.connect(new: true)
         providerSessions[sessionKey(controls.session)] = controls
-        pendingSession = .provider(controls)
+        if present { pendingSession = .provider(controls) }
         return controls.session
+    }
+
+    func sendInitialPrompt(_ session: Handoff) {
+        if let conversation = museConversations[session.sessionID.lowercased()], session.account.provider == .muse {
+            Task { await conversation.send() }
+        } else if let controls = providerSessions[sessionKey(session)] {
+            Task { await controls.send() }
+        }
+    }
+
+    func dispatchApprovedWork() async {
+        guard !demo, !dispatching, connectionIssue == nil else { return }
+        dispatching = true
+        defer { dispatching = false }
+        let candidates = deck.dispatchCandidates(automaticOnly: true)
+        for task in candidates {
+            guard !Task.isCancelled else { return }
+            do {
+                try await dispatch(task, automatic: true)
+            } catch {
+                problem = "\(task.title) · \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func dispatch(_ task: DevelopmentTask, automatic: Bool = false, expectedAccount: String? = nil) async throws {
+        // Recompute on the host snapshot used to claim the task so two clients cannot launch it.
+        var selected: Account?
+        try await write { deck in
+            guard deck.dispatchCandidates(project: task.project.path, automaticOnly: automatic).contains(where: { $0.id == task.id }),
+                  let account = deck.taskAssignments()[task.id]?.account,
+                  expectedAccount == nil || expectedAccount == account.id else {
+                throw DeckError("Readiness or assignment changed. Review the current queue.")
+            }
+            try deck.claim(task.id, accountID: account.id)
+            selected = account
+        }
+        guard let account = selected else { throw DeckError("The task has no available account.") }
+
+        let session: Handoff
+        let inApp = [Provider.codex, .muse, .antigravity].contains(account.provider)
+        do {
+            if inApp {
+                let draft = "Role: \(task.role.rawValue)\n\n" + task.prompt
+                var record = Handoff(account: account, role: task.role, title: task.title,
+                                     directory: task.project.path, desktop: false)
+                if account.provider == .muse {
+                    record.sessionID = MuseClient.newID()
+                    record.attachInTerminal = true
+                    try await newMuse(record, draft: draft, present: false)
+                    session = record
+                } else {
+                    session = try await newProvider(record, draft: draft, present: false)
+                }
+            } else {
+                session = try await host.call(.launch(account, task.role, title: task.title, prompt: task.prompt,
+                    directory: task.project.path, desktop: false, pasteManually: false, options: .init()))
+            }
+        } catch {
+            // Leave the claim visible so an ambiguous launch cannot be repeated automatically.
+            throw DeckError("Couldn’t confirm the launch. Review the task before returning it to the queue. \(error.localizedDescription)")
+        }
+        do {
+            try await write { deck in
+                deck.handoffs.append(session)
+                deck.updateTask(task.id) { $0.phase = .opened; $0.launchedSession = session.id }
+            }
+        } catch {
+            throw DeckError("The session opened, but Turnspan couldn’t save its record. \(error.localizedDescription)")
+        }
+        if inApp { sendInitialPrompt(session) }
     }
 
     func presentPendingSession() {
@@ -252,6 +326,7 @@ struct DashboardView: View {
     @State private var sessionAccount = ""
     @State private var project = ""
     @State private var rotation = false
+    @State private var leadGoal: String?
 
     var body: some View {
         HStack(spacing: 0) {
@@ -290,6 +365,9 @@ struct DashboardView: View {
                                     beginCompose(task: item)
                                 }, rotate: { item, session in
                                     beginCompose(from: session, task: item, rotate: true)
+                                }, lead: { goal, path in
+                                    project = path
+                                    beginCompose(goal: goal)
                                 })
                             case .accounts: accounts
                             case .routing: routing
@@ -305,7 +383,7 @@ struct DashboardView: View {
 
                     if compose {
                         Compose(model: model, prior: prior, queuedTask: queuedTask, initialProject: project,
-                                rotating: rotation) {
+                                rotating: rotation, leadGoal: leadGoal) {
                             compose = false
                             model.presentPendingSession()
                         }
@@ -335,6 +413,7 @@ struct DashboardView: View {
         .task {
             while !Task.isCancelled {
                 await model.refresh(force: false)
+                await model.dispatchApprovedWork()
                 try? await Task.sleep(for: .seconds(60))
             }
         }
@@ -351,11 +430,12 @@ struct DashboardView: View {
         } message: { Text(model.problem ?? "") }
     }
 
-    private func beginCompose(from session: Handoff? = nil, task: DevelopmentTask? = nil, rotate: Bool = false) {
+    private func beginCompose(from session: Handoff? = nil, task: DevelopmentTask? = nil, rotate: Bool = false, goal: String? = nil) {
         guard !compose else { return }
         prior = session
         queuedTask = task
         rotation = rotate
+        leadGoal = goal
         compose = true
     }
 

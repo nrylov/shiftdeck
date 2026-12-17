@@ -8,6 +8,7 @@ struct MuseSessionView: View {
     let handoff: () -> Void
     @State private var showActivity = false
     @State private var follow = true
+    @State private var showChecklist = false
     @State private var providerModels: [AgentModel] = []
 
     var body: some View {
@@ -62,51 +63,22 @@ struct MuseSessionView: View {
     }
 
     private var transcript: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 13) {
-                    if conversation.items.isEmpty && conversation.history.isEmpty {
-                        Text(conversation.connecting ? "Connecting to Muse…" : "No messages yet.")
-                            .foregroundStyle(muted).padding(18)
-                    }
-                    if conversation.items.isEmpty {
-                        ForEach(conversation.history) { message in
-                            messageCard(author: message.author, text: message.text)
-                        }
-                    } else {
-                        ForEach(conversation.items) { item in
-                            if item.isMessage {
-                                messageCard(author: item.kind == "userMessage" ? "You" : "Muse", text: item.text)
-                            } else {
-                                MuseToolRow(item: item, conversation: conversation)
-                            }
-                        }
-                    }
-                    Color.clear.frame(height: 1).id("end")
-                }.padding(16)
+        let events = conversation.items.isEmpty
+            ? TimelineEvent.history(conversation.history, conversation.historyWork)
+            : conversation.items.compactMap { item -> TimelineEvent? in
+                if let activity = item.activity { return TimelineEvent(activity) }
+                guard item.isMessage else { return nil }
+                return TimelineEvent(SessionMessage(id: item.id, author: item.kind == "userMessage" ? "You" : "Muse",
+                                                    text: item.text, date: item.date))
             }
-            .onChange(of: conversation.items.last?.id) { _, _ in
-                if follow { proxy.scrollTo("end", anchor: .bottom) }
-            }
-            .onChange(of: conversation.items.last?.text.count) { _, _ in
-                if follow { proxy.scrollTo("end", anchor: .bottom) }
-            }
-            .onChange(of: conversation.history.last?.id) { _, _ in
-                if follow { proxy.scrollTo("end", anchor: .bottom) }
-            }
-        }.background(ink)
-    }
-
-    private func messageCard(author: String, text: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(author).font(.subheadline.weight(.semibold))
-                .foregroundStyle(author == "You" ? mint : Provider.muse.tint)
-            if author == "You" {
-                Text(text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                ChatMarkdown(source: text)
-            }
-        }.padding(13).background(author == "You" ? mint.opacity(0.075) : panel, in: RoundedRectangle(cornerRadius: 10))
+        return SessionTimeline(events: events, tint: Provider.muse.tint,
+            emptyLabel: conversation.connecting ? "Connecting to Muse…" : "No messages yet.",
+            loading: conversation.connecting, follow: $follow, outputLoader: { id in
+                guard let item = conversation.items.first(where: { $0.id == id }) else { return "" }
+                return try await conversation.output(for: item)
+            }, hasOutput: { id in
+                conversation.connected && conversation.items.contains { $0.id == id && $0.outputReference != nil }
+            })
     }
 
     private var sidebar: some View {
@@ -154,6 +126,23 @@ struct MuseSessionView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 9) {
+            if !conversation.checklist.isEmpty {
+                DisclosureGroup(isExpanded: $showChecklist) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(Array(conversation.checklist.enumerated()), id: \.offset) { _, item in
+                                Label(item.text, systemImage: item.status == "completed" ? "checkmark.circle.fill"
+                                    : item.status == "inProgress" || item.status == "in_progress" ? "circle.lefthalf.filled" : "circle")
+                                    .font(.caption).foregroundStyle(item.status == "completed" ? muted : .primary)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
+                    }.frame(maxHeight: 140)
+                } label: {
+                    let count = conversation.checklist.filter { $0.status == "completed" }.count
+                    Label("Plan · \(count) of \(conversation.checklist.count) complete", systemImage: "checklist")
+                        .font(.caption.weight(.semibold))
+                }
+            }
             if let problem = conversation.error { Text(problem).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
             if conversation.connected {
                 if !conversation.approvals.isEmpty || !conversation.questions.isEmpty {
@@ -205,34 +194,6 @@ struct MuseSessionView: View {
 
     private var canSend: Bool {
         !conversation.working && !conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-}
-
-private struct MuseToolRow: View {
-    let item: MuseItem
-    @ObservedObject var conversation: MuseConversation
-    @State private var fullOutput: String?
-
-    var body: some View {
-        DisclosureGroup {
-            if !item.text.isEmpty { Text(item.text).font(.caption).textSelection(.enabled).padding(.top, 4) }
-            if let output = fullOutput ?? (item.output.isEmpty ? nil : item.output) { ChatCodeBlock(code: output) }
-            if item.outputReference != nil && fullOutput == nil && conversation.connected {
-                Button("Load tool output") {
-                    Task {
-                        do { fullOutput = try await conversation.output(for: item) }
-                        catch { conversation.error = error.localizedDescription }
-                    }
-                }.controlSize(.small)
-            }
-        } label: {
-            HStack {
-                Label(item.title, systemImage: item.kind == "subagent" ? "person.2" : "wrench")
-                    .foregroundStyle(muted).lineLimit(1)
-                Spacer()
-                Text(item.status.capitalized).foregroundStyle(muted)
-            }.font(.caption)
-        }.padding(9).background(panel, in: RoundedRectangle(cornerRadius: 7))
     }
 }
 

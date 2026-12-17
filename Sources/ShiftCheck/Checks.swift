@@ -22,12 +22,13 @@ struct ShiftCoreTests {
         checks.testPlannerModelPresets()
         checks.testAgentModelMenus()
         checks.testMuseCommandIDs()
+        try checks.testMuseTimelineAndTitles()
         try checks.testStoreDirectoryAcrossRename()
         try checks.testSSHHostArguments()
         try checks.testAnalyticsMeasurements()
         try checks.testTaskRotationPreservesDependencies()
         checks.testSubscriptionLabels()
-        print("22 Turnspan checks passed.")
+        print("23 Turnspan checks passed.")
         let environment = ProcessInfo.processInfo.environment
         if let echo = environment["TURNSPAN_MUSE_ECHO_WRAPPER"] ?? environment["SHIFTDECK_MUSE_ECHO_WRAPPER"] {
             try await checks.testLiveMuseEcho(binary: echo)
@@ -353,8 +354,9 @@ struct ShiftCoreTests {
         let a = DevelopmentTask(title: "Implement", prompt: "Build feature", project: project, role: .implementer)
         let b = DevelopmentTask(title: "Additional work", prompt: "Build helper", project: project, role: .implementer)
         let c = DevelopmentTask(title: "Other project", prompt: "Fix bug", project: other, role: .implementer)
-        let review = DevelopmentTask(title: "Review", prompt: "Review feature", project: project,
-                                     role: .reviewer, prerequisites: [a.id])
+        var review = DevelopmentTask(title: "Review", prompt: "Review feature", project: project,
+                                      role: .reviewer, prerequisites: [a.id])
+        review.automaticDispatch = true
         var deck = Deck()
         for account in deck.accounts where account.enabled {
             deck.record(Reading(source: "Fixture", quotas: [Quota("Weekly", used: 25)]), for: account.id)
@@ -364,12 +366,15 @@ struct ShiftCoreTests {
         check(assignments[a.id]?.account.id != assignments[b.id]?.account.id)
         check(assignments[review.id] == nil)
         equal(deck.dispatchCandidates().map(\.id), [a.id, c.id])
+        check(deck.dispatchCandidates(automaticOnly: true).isEmpty)
         let account = try unwrap(assignments[a.id]?.account)
         try deck.claim(a.id, accountID: account.id)
         equal(deck.dispatchCandidates().map(\.id), [c.id])
+        check(deck.dispatchCandidates(automaticOnly: true).isEmpty)
         deck.updateTask(a.id) { $0.phase = .completed }
         check(deck.isReady(review))
         check(deck.taskAssignments()[review.id]?.account.provider != account.provider)
+        equal(deck.dispatchCandidates(automaticOnly: true).map(\.id), [review.id])
     }
 
     func testAgentModelMenus() {
@@ -395,6 +400,37 @@ struct ShiftCoreTests {
         check(UUID(uuidString: first) != nil)
         check(first.split(separator: "-")[2].first == "7")
         check(first != second)
+    }
+
+    func testMuseTimelineAndTitles() throws {
+        let fixture = #"""
+        {"recorded_at":1800000000000000,"id":"p","payload_type":"runtime.session","payload":{"kind":"run","event":{"kind":"started","prompt":{"text":"Fix the migration"}}}}
+        {"recorded_at":1800000000500000,"payload_type":"runtime.session","payload":{"kind":"run","event":{"kind":"assistant_tool_calls_committed","tool_calls":[{"call_id":"c","name":"edit_file","args":"{\"file_path\":\"src/migrate.swift\"}"}]}}}
+        {"recorded_at":1800000001000000,"payload_type":"tool_batch.effect.started","payload":{"kind":"tool_batch_effect","event":{"kind":"started","task_id":"t","call_id":"c","tool_name":"edit_file"}}}
+        {"recorded_at":1800000001500000,"payload_type":"runtime.session","payload":{"kind":"task","event":{"kind":"tool_output_ref","task_id":"t","output_ref":{"patch_summary":{"added":3,"removed":1}}}}}
+        {"recorded_at":1800000002000000,"payload_type":"tool_batch.effect.terminal","payload":{"kind":"tool_batch_effect","event":{"kind":"terminal","task_id":"t","outcome":{"kind":"completed","task_completion":{"kind":"terminal","terminal":{"kind":"completed"}}}}}}
+        {"recorded_at":1800000002100000,"payload_type":"runtime.session","payload":{"kind":"run","event":{"kind":"tool_result_batch_committed","results":[{"tool_call_id":"c","text":"Patched"}]}}}
+        {"recorded_at":1800000002200000,"payload_type":"runtime.session","payload":{"kind":"run","event":{"kind":"todo_snapshot_updated","items":[{"text":"Run migration tests","status":"in_progress"}]}}}
+        {"recorded_at":1800000002300000,"payload_type":"runtime.session","payload":{"kind":"run","event":{"kind":"assistant_message_committed","message_id":"r","text":"Tests pass."}}}
+        """#
+        let rows = fixture.split(whereSeparator: \.isNewline).compactMap { Usage.json(String($0)) }
+        equal(rows.count, 8)
+        let activity = ActivityReader.parseMuse(rows)
+        let work = try unwrap(activity.work.first)
+        equal(activity.messages.map(\.author), ["You", "Muse"])
+        equal(work.kind, "Edit")
+        equal(work.title, "src/migrate.swift")
+        equal(work.state, "Completed")
+        equal(work.started?.timeIntervalSince1970, 1_800_000_001)
+        equal(work.durationMs, 1_000)
+        equal(work.added, 3)
+        equal(work.removed, 1)
+        equal(work.output, "Patched")
+        equal(activity.checklist?.first?.status, "in_progress")
+        equal(Sessions.museTitle(["title": "Fix database migration", "name": "crystal-gibbous"], folder: nil), "Fix database migration")
+        let handoff = Continuation.prompt(task: "Finish the database migration", handoff: "Notes")
+        equal(Sessions.museTitle(["name": "crystal-gibbous", "firstUserPrompt": handoff], folder: nil), "Finish the database migration")
+        equal(Sessions.museTitle(["name": "crystal-gibbous"], folder: "/tmp/workspace"), "workspace · Muse")
     }
 
     @MainActor

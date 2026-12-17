@@ -59,7 +59,7 @@ public enum Sessions {
         var sessions = rows.compactMap { row -> RecentSession? in
             guard let id = uuid(row["sessionId"]) else { return nil }
             return RecentSession(accountID: account.id, reference: id,
-                       title: title(row["name"] ?? row["generatedName"] ?? row["title"], row["firstUserPrompt"], fallback: "Muse session"),
+                       title: museTitle(row, folder: row["workspaceRoot"] as? String),
                        directory: row["workspaceRoot"] as? String ?? "",
                        updated: isoDate(row["lastActivityAt"] as? String ?? row["updatedAt"] as? String),
                        desktop: false, attachInTerminal: attachable.contains(id))
@@ -68,10 +68,35 @@ public enum Sessions {
         sessions += running.compactMap { row in
             guard let id = uuid(row["sessionId"]), !listed.contains(id) else { return nil }
             return RecentSession(accountID: account.id, reference: id,
-                       title: title(row["name"], row["workspaceLabel"], fallback: "Muse session"),
+                       title: museTitle(row, folder: row["workspaceLabel"] as? String),
                        directory: "", updated: .now, desktop: false, attachInTerminal: attachable.contains(id))
         }
         return Array(sorted(sessions).prefix(30))
+    }
+
+    static func museTitle(_ row: Usage.Object, folder: String?) -> String {
+        for field in ["title", "name", "generatedName"] {
+            let value = title(row[field], nil, fallback: "")
+            if !value.isEmpty, UUID(uuidString: value) == nil,
+               value.range(of: #"^[a-z]+-[a-z]+$"#, options: .regularExpression) == nil {
+                return value
+            }
+        }
+        if let prompt = row["firstUserPrompt"] as? String {
+            let handoffTask = prompt.range(of: "\n## Next task\n").map { prompt[$0.upperBound...] }
+            let lines = (handoffTask ?? prompt[...]).split(whereSeparator: \.isNewline)
+            let first = lines.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first {
+                !$0.isEmpty && !$0.hasPrefix("Role:") && !$0.hasPrefix("<") && !$0.hasPrefix("```")
+            }
+            if let first {
+                let cleaned = first.trimmingCharacters(in: CharacterSet(charactersIn: "#* "))
+                if !cleaned.isEmpty { return String(cleaned.prefix(112)) + (cleaned.count > 112 ? "…" : "") }
+            }
+        }
+        if let folder, !folder.isEmpty {
+            return URL(fileURLWithPath: folder).lastPathComponent + " · Muse"
+        }
+        return "Muse session"
     }
 
     static func antigravity(_ account: Account, home: URL = .homeDirectory) throws -> [RecentSession] {

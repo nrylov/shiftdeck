@@ -5,18 +5,67 @@ public struct SessionMessage: Codable, Identifiable, Sendable {
     public let author: String
     public let text: String
     public let date: Date?
+
+    public init(id: String, author: String, text: String, date: Date? = nil) {
+        self.id = id
+        self.author = author
+        self.text = text
+        self.date = date
+    }
 }
 
 public struct SessionWork: Codable, Identifiable, Sendable {
     public let id: String
-    public let title: String
+    public var title: String
     public let kind: String
-    public let state: String
-    public let updated: Date?
+    public var state: String
+    public var updated: Date?
+    public var started: Date?
+    public var detail: String?
+    public var output: String?
+    public var added: Int?
+    public var removed: Int?
+    public var durationMs: Int?
+
+    public init(id: String, title: String, kind: String, state: String, updated: Date? = nil, started: Date? = nil,
+                detail: String? = nil, output: String? = nil, added: Int? = nil, removed: Int? = nil,
+                durationMs: Int? = nil) {
+        self.id = id
+        self.title = title
+        self.kind = kind
+        self.state = state
+        self.updated = updated
+        self.started = started
+        self.detail = detail
+        self.output = output
+        self.added = added
+        self.removed = removed
+        self.durationMs = durationMs
+    }
+
+    public static func toolKind(_ name: String) -> String {
+        let lower = name.lowercased()
+        if ["bash", "shell", "exec", "runcommand", "run_command", "run", "terminal", "commandexecution", "bash_input", "execute"].contains(lower) { return "Command" }
+        if ["apply_patch", "applypatch", "edit", "write", "edit_file", "write_file", "filechange", "replace"].contains(lower) { return "Edit" }
+        if ["read", "read_file", "readfile", "cat", "glob", "grep", "search", "list_files"].contains(lower) { return "Read" }
+        if lower.contains("subagent") { return "Subagent" }
+        return "Tool"
+    }
+}
+
+public struct SessionChecklistItem: Codable, Sendable {
+    public let text: String
+    public let status: String
+
+    public init(text: String, status: String) {
+        self.text = text
+        self.status = status
+    }
 }
 
 public struct SessionActivity: Codable, Sendable {
     public var messages: [SessionMessage] = []
+    public var checklist: [SessionChecklistItem]?
     public var work: [SessionWork] = []
     public var status = "Status unavailable"
     public var updated: Date?
@@ -349,36 +398,95 @@ public struct ActivityReader: Sendable {
     static func parseMuse(_ rows: [Usage.Object]) -> SessionActivity {
         var activity = SessionActivity()
         var work: [String: SessionWork] = [:]
+        var callDetails: [String: Usage.Object] = [:]
+        var tasksForCall: [String: String] = [:]
+        var seenMessages: Set<String> = []
         for row in rows {
-            let date = Sessions.isoDate(row["recorded_at"] as? String)
+            let stamp = row["recorded_at"] as? Double
+            let date = stamp.map { Date(timeIntervalSince1970: $0 > 1e14 ? $0 / 1e6 : $0 > 1e11 ? $0 / 1e3 : $0) }
+                ?? Sessions.isoDate(row["recorded_at"] as? String)
             let payload = row["payload"] as? Usage.Object ?? [:]
             guard let event = (payload["event"] ?? payload["record"]) as? Usage.Object,
                   let kind = event["kind"] as? String else { continue }
-            if payload["kind"] as? String == "run", ["started", "terminal", "assistant_message_committed"].contains(kind) {
-                let text: String?
-                if kind == "started" {
-                    text = event["prompt"] as? String ?? (event["prompt"] as? Usage.Object).map(messageText)
-                    activity.status = "Turn started"
-                } else {
-                    text = event["text"] as? String
+
+            if payload["kind"] as? String == "run" {
+                switch kind {
+                case "started", "terminal", "assistant_message_committed":
+                    let id = event["message_id"] as? String ?? row["id"] as? String ?? "muse-\(activity.messages.count)"
+                    let text = kind == "started" ? (event["prompt"] as? String ?? (event["prompt"] as? Usage.Object).map(messageText))
+                        : event["text"] as? String
+                    if kind == "started" { activity.status = "Turn started" }
                     if kind == "terminal" { activity.status = "Last turn ended" }
+                    if let text, !text.isEmpty, !isInternalText(text), seenMessages.insert(id).inserted {
+                        activity.messages.append(SessionMessage(id: id, author: kind == "started" ? "You" : "Muse", text: bound(text), date: date))
+                    }
+                    activity.updated = date ?? activity.updated
+                case "assistant_tool_calls_committed":
+                    for call in event["tool_calls"] as? [Usage.Object] ?? [] {
+                        guard let id = call["call_id"] as? String, let args = call["args"] as? String else { continue }
+                        callDetails[id] = Usage.json(args)
+                    }
+                case "tool_result_batch_committed":
+                    for result in event["results"] as? [Usage.Object] ?? [] {
+                        guard let call = result["tool_call_id"] as? String, let id = tasksForCall[call],
+                              let output = result["text"] as? String, !output.isEmpty else { continue }
+                        work[id]?.output = String(output.prefix(8_000))
+                    }
+                case "todo_snapshot_updated":
+                    activity.checklist = (event["items"] as? [Usage.Object] ?? []).compactMap { item in
+                        guard let text = item["text"] as? String, !text.isEmpty else { return nil }
+                        return SessionChecklistItem(text: bound(text), status: item["status"] as? String ?? "pending")
+                    }
+                default: break
                 }
-                if let text, !text.isEmpty, !isInternalText(text) {
-                    activity.messages.append(SessionMessage(id: row["id"] as? String ?? "muse-\(activity.messages.count)",
-                        author: kind == "started" ? "You" : "Muse", text: bound(text), date: date))
+            }
+            guard let task = event["task_id"] as? String else { continue }
+            switch row["payload_type"] as? String {
+            case "tool_batch.effect.started":
+                let tool = event["tool_name"] as? String ?? "Tool"
+                let call = event["call_id"] as? String
+                if let call { tasksForCall[call] = task }
+                let args = call.flatMap { callDetails[$0] }
+                let path = (args?["file_path"] ?? args?["path"]) as? String
+                let command = (args?["command"] ?? args?["cmd"]) as? String
+                let name = (args?["description"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                work[task] = SessionWork(id: task, title: String((name ?? path ?? command ?? tool).prefix(200)),
+                    kind: SessionWork.toolKind(tool), state: "Running", updated: date, started: date,
+                    detail: command.map { String($0.prefix(4_000)) })
+            case "tool_batch.effect.terminal":
+                guard let item = work[task] else { continue }
+                let outcome = event["outcome"] as? Usage.Object
+                let completion = outcome?["task_completion"] as? Usage.Object
+                let terminal = completion?["terminal"] as? Usage.Object
+                let result = (terminal?["kind"] ?? completion?["kind"] ?? outcome?["kind"]) as? String
+                if result == "pending" { continue }
+                if let result {
+                    if ["succeeded", "success", "completed", "complete"].contains(result) { work[task]?.state = "Completed" }
+                    else if result.contains("fail") || result.contains("error") { work[task]?.state = "Failed" }
+                    else if result.contains("cancel") { work[task]?.state = "Cancelled" }
+                    else { work[task]?.state = "Ended" }
+                } else { work[task]?.state = "Ended" }
+                work[task]?.updated = date
+                if let date, let start = item.started, (0...86_400).contains(date.timeIntervalSince(start)) {
+                    work[task]?.durationMs = Int(date.timeIntervalSince(start) * 1_000)
                 }
-                activity.updated = date ?? activity.updated
-            }
-            if row["payload_type"] as? String == "tool_batch.effect.started", let task = event["task_id"] as? String {
-                work[task] = SessionWork(id: task, title: event["tool_name"] as? String ?? "Tool", kind: "Tool", state: "Started", updated: date)
-            }
-            if row["payload_type"] as? String == "tool_batch.effect.terminal",
-               let task = event["task_id"] as? String, let item = work[task] {
-                work[task] = SessionWork(id: task, title: item.title, kind: item.kind, state: "Ended", updated: date)
+            case "runtime.session" where payload["kind"] as? String == "task" && ["completed", "failed", "cancelled"].contains(kind):
+                guard let item = work[task] else { continue }
+                work[task]?.state = kind.capitalized
+                work[task]?.updated = date
+                if let date, let start = item.started, (0...86_400).contains(date.timeIntervalSince(start)) {
+                    work[task]?.durationMs = Int(date.timeIntervalSince(start) * 1_000)
+                }
+            case "runtime.session" where kind == "tool_output_ref":
+                if let output = event["output_ref"] as? Usage.Object, let patch = output["patch_summary"] as? Usage.Object {
+                    work[task]?.added = patch["added"] as? Int
+                    work[task]?.removed = patch["removed"] as? Int
+                }
+            default: break
             }
         }
-        activity.messages = Array(activity.messages.suffix(60))
-        activity.work = work.values.sorted { ($0.updated ?? .distantPast) > ($1.updated ?? .distantPast) }
+        activity.messages = Array(activity.messages.suffix(100))
+        activity.work = Array(work.values.sorted { ($0.started ?? .distantPast) > ($1.started ?? .distantPast) }.prefix(120))
         return activity
     }
 

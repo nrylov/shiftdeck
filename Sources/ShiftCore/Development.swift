@@ -163,6 +163,7 @@ public struct DevelopmentTask: Codable, Identifiable, Sendable {
     public var phase: TaskPhase = .queued
     public var launchedSession: UUID?
     public var completedAt: Date?
+    public var automaticDispatch: Bool?
     public var pendingRotation: UUID?
     public var accountID: String?
 
@@ -224,12 +225,13 @@ extension Deck {
         return nil
     }
 
-    public func dispatchCandidates(project: String = "") -> [DevelopmentTask] {
+    public func dispatchCandidates(project: String = "", automaticOnly: Bool = false) -> [DevelopmentTask] {
         let tasks = developmentTasks ?? []
         let assigned = taskAssignments()
         var occupied = Set(tasks.filter { $0.phase == .opening || $0.phase == .opened }.map { $0.project.path })
         return tasks.filter { task in
-            isReady(task) && assigned[task.id] != nil && (project.isEmpty || project == task.project.path)
+            isReady(task) && assigned[task.id] != nil && (!automaticOnly || task.automaticDispatch == true)
+                && (project.isEmpty || project == task.project.path)
                 && occupied.insert(task.project.path).inserted
         }
     }

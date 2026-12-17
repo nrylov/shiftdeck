@@ -93,56 +93,19 @@ struct SessionInspector: View {
     }
 
     private var transcript: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    let history = controls.connected ? controls.history : activity.messages
-                    if connecting && !controls.connected {
-                        ProgressView("Reading session…").controlSize(.small).padding(20)
-                    } else if history.isEmpty && controls.messages.isEmpty {
-                        Text(demo ? "Use live data to open a session." : "No local messages available for this session.")
-                            .foregroundStyle(muted).padding(20)
-                    }
-                    ForEach(history) { row in
-                        messageCard(author: row.author, text: row.text, date: row.date)
-                    }
-                    if controls.connected || history.isEmpty {
-                        ForEach(controls.messages) { row in
-                            messageCard(author: row.author, text: row.text, date: nil)
-                        }
-                    }
-                    Color.clear.frame(height: 1).id("latest")
-                }.padding(17)
-            }
-            .onChange(of: activity.messages.last?.id) { _, _ in
-                if followLatest { proxy.scrollTo("latest", anchor: .bottom) }
-            }
-            .onChange(of: controls.messages.last?.text) { _, _ in
-                if followLatest { proxy.scrollTo("latest", anchor: .bottom) }
-            }
-            .onChange(of: followLatest) { _, enabled in
-                if enabled { proxy.scrollTo("latest", anchor: .bottom) }
-            }
-        }.background(ink)
-    }
-
-    private func messageCard(author: String, text: String, date: Date?) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(author).font(.subheadline.weight(.semibold))
-                    .foregroundStyle(author == "You" ? mint : session.account.provider.tint)
-                Spacer()
-                if let date { Text(date, style: .time).font(.caption).foregroundStyle(muted) }
-            }
-            if author == "You" {
-                Text(text).font(.body).lineSpacing(3).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                ChatMarkdown(source: text)
-            }
-        }
-        .padding(14).background(author == "You" ? mint.opacity(0.08) : panel,
-                                 in: RoundedRectangle(cornerRadius: 10))
+        let history = controls.connected ? controls.history : activity.messages
+        let work = controls.connected ? controls.historyWork : activity.work
+        let liveIDs = Set(controls.tools.map(\.id))
+        let historical = TimelineEvent.history(history, work.filter { !liveIDs.contains($0.id) })
+        let live = controls.connected ? TimelineEvent.history(
+            controls.messages.map { SessionMessage(id: $0.id, author: $0.author, text: $0.text, date: $0.date) },
+            controls.tools.map { SessionWork(id: $0.id, title: $0.author, kind: $0.kind, state: $0.text,
+                                             started: $0.date, output: $0.output) }
+        ) : []
+        let loading = connecting && !controls.connected
+        return SessionTimeline(events: historical + live, tint: session.account.provider.tint,
+            emptyLabel: loading ? "Reading session…" : demo ? "Use live data to open a session." : "No local messages available for this session.",
+            loading: loading, follow: $followLatest)
     }
 
     private var activityRail: some View {
@@ -251,6 +214,7 @@ struct SessionInspector: View {
                         Spacer()
                         Button(controls.connecting ? "Connecting…" : "Control here") {
                             controls.history = session.account.provider == .codex ? activity.messages : []
+                            controls.historyWork = session.account.provider == .codex ? activity.work : []
                             Task {
                                 do { try await controls.connect() }
                                 catch { controls.error = error.localizedDescription }

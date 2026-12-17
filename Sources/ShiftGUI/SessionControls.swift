@@ -11,6 +11,9 @@ final class SessionControls: ObservableObject {
         let id: String
         let author: String
         var text: String
+        var date = Date.now
+        var kind = "Tool"
+        var output: String? = nil
     }
 
     struct Permission: Identifiable {
@@ -36,6 +39,7 @@ final class SessionControls: ObservableObject {
     @Published private(set) var tools: [Entry] = []
     @Published private(set) var permissions: [Permission] = []
     @Published var history: [SessionMessage] = []
+    @Published var historyWork: [SessionWork] = []
     @Published var draft = ""
     @Published var error: String?
 
@@ -140,7 +144,7 @@ final class SessionControls: ObservableObject {
         }
         bridge.onEvent = { [weak self] method, params in self?.receive(method, params) }
         bridge.onRequest = { [weak self] method, params, id in self?.receiveRequest(method, params, id) }
-        let info = ["name": "turnspan", "version": "0.10.1"]
+        let info = ["name": "turnspan", "version": "0.11.0"]
         if isCodex {
             _ = try await bridge.request("initialize", ["clientInfo": info], timeout: 8)
             try bridge.notify("initialized")
@@ -277,8 +281,10 @@ final class SessionControls: ObservableObject {
                         if type == "fileChange", let changes = item["changes"] as? [Object] {
                             filePaths[itemID] = changes.compactMap { $0["path"] as? String }
                         }
-                        updateTool(id: itemID, title: item["command"] as? String ?? type,
-                                   state: item["status"] as? String)
+                        let kind = type == "collabAgentToolCall" ? "Subagent" : SessionWork.toolKind(type)
+                        let files = filePaths[itemID]?.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
+                        updateTool(id: itemID, title: item["command"] as? String ?? files ?? item["tool"] as? String ?? kind,
+                                   state: item["status"] as? String, kind: kind, output: item["aggregatedOutput"] as? String)
                     }
                 }
             case "serverRequest/resolved":
@@ -295,7 +301,9 @@ final class SessionControls: ObservableObject {
                 if let streamID { append(text, to: streamID, author: author) }
             case "tool_call", "tool_call_update":
                 if let id = update["toolCallId"] as? String {
-                    updateTool(id: id, title: update["title"] as? String, state: update["status"] as? String)
+                    if update["sessionUpdate"] as? String == "tool_call" { streamID = nil }
+                    updateTool(id: id, title: update["title"] as? String, state: update["status"] as? String,
+                               kind: (update["kind"] as? String).map(SessionWork.toolKind))
                 }
             default: break
             }
@@ -307,12 +315,15 @@ final class SessionControls: ObservableObject {
         else { messages.append(Entry(id: id, author: author, text: delta)) }
     }
 
-    private func updateTool(id: String, title: String?, state: String?) {
+    private func updateTool(id: String, title: String?, state: String?, kind: String? = nil, output: String? = nil) {
         if let index = tools.firstIndex(where: { $0.id == id }) {
             let previous = tools[index]
-            tools[index] = Entry(id: id, author: title ?? previous.author, text: state ?? previous.text)
+            tools[index] = Entry(id: id, author: title ?? previous.author, text: state ?? previous.text,
+                                 date: previous.date, kind: kind ?? previous.kind, output: output.map { String($0.prefix(8_000)) } ?? previous.output)
         } else {
-            tools.insert(Entry(id: id, author: title ?? "Tool", text: state ?? ""), at: 0)
+            tools.insert(Entry(id: id, author: title ?? kind ?? "Tool", text: state ?? "",
+                               kind: kind ?? "Tool", output: output.map { String($0.prefix(8_000)) }), at: 0)
+            if tools.count > 120 { tools.removeLast() }
         }
     }
 

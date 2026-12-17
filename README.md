@@ -40,7 +40,7 @@ Turnspan reads dated local logs, including separate Claude profiles and identifi
 
 **Workspace** is the starting view. Select a project from the sidebar to filter the session list and scope new drafts to that folder. **New session** and **Handoff** open in the main window. Go back to return to the conversation or project list, or choose **Coordinate** to open the task queue for the selected project.
 
-Use **Draft plan** in Coordinator to split a goal into tasks and dependencies. Quota-aware routing proposes an account for each ready task. Use **Rotate** on an opened task to start a handoff with another account. The same task and its dependencies stay in the queue. The previous session remains in Workspace.
+Open a conversation to see messages, commands, and edits in one timeline. Expand an activity row for details. Muse sessions use their meaningful title or the first prompt when Muse only provides a generated name. Use **Rotate** on an opened queue task to start a handoff with another account and preserve its dependencies.
 
 ## Start a development session
 
@@ -55,11 +55,14 @@ turnspan run --workspace /absolute/path/to/repo --account claude-a \
 
 ## Delegate with the coordinator
 
-Add an individual task or use **Draft plan** to turn a goal into a proposed set of tasks with roles and dependencies. Review and edit the plan before adding it to the queue. Ready tasks are assigned automatically based on quota, role preferences, and how much work Turnspan has assigned to each account. Dependent work becomes ready when you mark its prerequisites complete. An independent review excludes the known implementation provider.
+Enter a goal and pick a project in **Coordinator**.
 
-**Review & open** lets you adjust an individual assignment. **Dispatch ready…** previews a batch and launches one ready task per available project in Terminal. A project with an opened queue task is available for batch work again after you mark that task complete.
+- **Lead agent** opens the session setup, where you choose the account, model, and effort. The lead gets the full goal along with instructions to split it into subtasks, keep a checklist, verify milestones, and maintain a checkpoint for handoff.
+- **Turnspan** uses the configured planning API to propose tasks, roles, and dependencies. Edit the draft and choose **Approve & delegate** to start ready work automatically, or **Queue only** to review individual assignments. Turnspan selects subscription accounts using quota, role preferences, and current assignments. An independent review excludes the known implementation provider.
 
-The coordinator can route queued tasks locally without an API key. For plan generation, use **Planner settings** to choose OpenAI, Anthropic, or OpenRouter and enter its API key. Start with the recommended model in the dropdown or select **Custom model…** to enter another API model ID. Turnspan saves the key in macOS Keychain. **Generate plan** sends the goal you typed to that provider and incurs API usage. Your dispatched coding sessions use their own selected subscription accounts.
+Turnspan dispatches one queued task per project while the app is running. Open the launched session from the queue and choose **Mark complete** after verifying its work. That releases any dependencies. Codex, Muse, and Antigravity CLI open in Turnspan. Claude and Grok launch in Terminal on the host.
+
+Use **Planner settings** to select OpenAI, Anthropic, or OpenRouter and save its key in the host’s macOS Keychain. **Draft plan** sends the goal to that API and incurs API usage. The lead session and dispatched coding sessions use their selected subscription accounts.
 
 - [OpenAI Responses API](https://platform.openai.com/docs/api-reference/responses/create)
 - [Anthropic Messages API](https://platform.claude.com/docs/en/api/messages/create)

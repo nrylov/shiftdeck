@@ -27,6 +27,7 @@ struct Compose: View {
     let queuedTask: DevelopmentTask?
     let initialProject: String
     let rotating: Bool
+    let leadGoal: String?
     let dismiss: () -> Void
     @State private var role: Role = .implementer
     @State private var author: Provider?
@@ -92,7 +93,7 @@ struct Compose: View {
             VStack(alignment: .leading, spacing: 16) {
                 Button(action: dismiss) { Label("Back", systemImage: "chevron.left") }
                     .keyboardShortcut(.cancelAction)
-                heading(rotating ? "Rotate task" : prior == nil ? "New session" : "Hand off work",
+                heading(rotating ? "Rotate task" : prior == nil ? (leadGoal == nil ? "New session" : "Start a lead session") : "Hand off work",
                         prior.map { "From \($0.title) · \($0.account.name)" }
                         ?? "Choose an agent and workspace, then describe what you want done.")
                 TextField("Task title", text: $title).textFieldStyle(.roundedBorder)
@@ -168,7 +169,7 @@ struct Compose: View {
                     Spacer()
                     Button(copied ? "Copied" : "Copy prompt") { copy(prompt); copied = true }
                         .disabled(task.isEmpty && notes.isEmpty)
-                    Button(working ? "Opening…" : inTurnspan ? "Open in Turnspan" : desktop ? "Open desktop draft" : "Start in Terminal") { launch() }
+                    Button(working ? "Opening…" : inTurnspan ? (leadGoal == nil ? "Open in Turnspan" : "Start lead session") : desktop ? "Open desktop draft" : "Start in Terminal") { launch() }
                         .buttonStyle(DeckPrimaryButton())
                         .disabled(account == nil || working || folder.isEmpty || (!inTurnspan && task.isEmpty && notes.isEmpty))
                 }
@@ -197,6 +198,17 @@ struct Compose: View {
                 role = queuedTask.role
             } else {
                 folder = initialProject
+                if let leadGoal {
+                    role = .coordinator
+                    title = String(leadGoal.split(whereSeparator: \.isNewline).first?.prefix(100) ?? "")
+                    task = """
+                    Own this goal in a long-running development session:
+
+                    \(leadGoal)
+
+                    Inspect the workspace, break the goal into concrete subtasks, and order them by dependencies. Keep a running checklist and work through it, delegating independent parts to the agent’s available subagents when useful. Verify each milestone and update the checklist as work completes. Continue through the agreed scope. Pause for decisions that need the user. Keep a checkpoint with completed work, validation results, blockers, and the next action so the work can be handed off and resumed.
+                    """
+                }
             }
         }
         .task(id: folder) { await findNotes() }
@@ -336,7 +348,8 @@ struct Compose: View {
                         }
                     }
                 }
-                model.notice = clipboard ? "Prompt copied" : desktop || inTurnspan ? "Session draft opened" : "Session opened"
+                if inTurnspan && leadGoal != nil { model.sendInitialPrompt(session) }
+                model.notice = clipboard ? "Prompt copied" : desktop || (inTurnspan && leadGoal == nil) ? "Session draft opened" : "Session opened"
                 dismiss()
             } catch {
                 if claimed && !opened, let queuedTask {

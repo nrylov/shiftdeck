@@ -15,6 +15,7 @@ public enum Launch {
 
         let actualDesktop = desktop && account.provider.desktop
         if !actualDesktop && prompt.utf8.count > 95_000 { throw DeckError("Keep terminal prompts under 95 KB.") }
+        var reference = ""
         let task = "Role: \(role.rawValue)\n\n\(prompt)"
         if actualDesktop, let app = desktopApplication(for: account) {
             let configuration = NSWorkspace.OpenConfiguration()
@@ -23,9 +24,15 @@ public enum Launch {
         } else if actualDesktop {
             try open(draftURL(provider: account.provider, task: pasteManually ? " " : task, path: path))
         } else {
-            try await terminal(account, arguments: options.arguments(for: account.provider, prompt: task), path: path)
+            var arguments = try options.arguments(for: account.provider, prompt: task)
+            if account.provider == .claude {
+                reference = UUID().uuidString.lowercased()
+                arguments.insert(contentsOf: ["--session-id", reference], at: 0)
+            }
+            try await terminal(account, arguments: arguments, path: path)
         }
         var session = Handoff(account: account, role: role, title: title, directory: path, desktop: actualDesktop)
+        session.sessionID = reference
         if !actualDesktop && options.isConfigured { session.options = options }
         return session
     }

@@ -30,7 +30,7 @@ public final class MuseClient {
 
     public func initialize() async throws {
         _ = try await rpc.request("initialize", [
-            "clientInfo": ["name": "turnspan", "version": "0.10.1"],
+            "clientInfo": ["name": "turnspan", "version": "0.11.0"],
             "capabilities": ["userInputDialogs": true]
         ])
         try rpc.notify("initialized")
