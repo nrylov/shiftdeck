@@ -41,7 +41,7 @@ public enum Commands {
     static func rpc(_ account: Account, arguments: [String], method: String,
                     params: [String: Any], timeout: Double = 12) throws -> [String: Any] {
         let requests: [[String: Any]] = [
-            ["id": 1, "method": "initialize", "params": ["clientInfo": ["name": "turnspan", "version": "0.12.0"]]],
+            ["id": 1, "method": "initialize", "params": ["clientInfo": ["name": "turnspan", "version": "0.12.1"]]],
             ["method": "initialized"],
             ["id": 2, "method": method, "params": params]
         ].map { request in
@@ -130,7 +130,7 @@ public enum Usage {
         switch account.provider {
         case .codex:
             let request = """
-            {"id":1,"method":"initialize","params":{"clientInfo":{"name":"turnspan","version":"0.12.0"}}}
+            {"id":1,"method":"initialize","params":{"clientInfo":{"name":"turnspan","version":"0.12.1"}}}
             {"method":"initialized"}
             {"id":2,"method":"account/rateLimits/read"}
             """

@@ -27,9 +27,10 @@ struct ShiftCoreTests {
         try checks.testStoreDirectoryAcrossRename()
         try checks.testSSHHostArguments()
         try checks.testAnalyticsMeasurements()
+        try checks.testGitClaudeAttribution()
         try checks.testTaskRotationPreservesDependencies()
         checks.testSubscriptionLabels()
-        print("24 Turnspan checks passed.")
+        print("25 Turnspan checks passed.")
         let environment = ProcessInfo.processInfo.environment
         if let echo = environment["TURNSPAN_MUSE_ECHO_WRAPPER"] ?? environment["SHIFTDECK_MUSE_ECHO_WRAPPER"] {
             try await checks.testLiveMuseEcho(binary: echo)
@@ -117,6 +118,21 @@ struct ShiftCoreTests {
         equal(claude.path, "/new")
         check(claude.absoluteString.contains("folder="))
         check((try? Launch.bookmark("file:///tmp/test.command")) == nil)
+    }
+
+    func testGitClaudeAttribution() throws {
+        let now = try unwrap(Sessions.isoDate("2026-12-16T19:00:00Z"))
+        let start = now.addingTimeInterval(-86_400)
+        let claude = "Claude Opus <noreply@anthropic.com>"
+        let marked = ["2026-12-16T18:30:00Z", "local@example.com", "Fix an edge case", claude].joined(separator: "\u{1f}")
+        let second = ["2026-12-16T16:30:00Z", "local@example.com", "Fix another case",
+                      "Developer <local@example.com>\u{1e}" + claude].joined(separator: "\u{1f}")
+        let spoofed = ["2026-12-16T18:10:00Z", "local@example.com", "Other provider",
+                       "Claude with a different domain <noreply@example.com>"].joined(separator: "\u{1f}")
+        let older = ["2026-12-15T18:30:00Z", "local@example.com", "Older work", claude].joined(separator: "\u{1f}")
+        let dates = GitAnalytics.authoredDates([marked, marked, second, spoofed, older].joined(separator: "\n"), start: start, now: now)
+        equal(dates.count, 2)
+        equal(dates.filter { now.timeIntervalSince($0) <= 3_600 }.count, 1)
     }
 
     func testAnalyticsMeasurements() throws {

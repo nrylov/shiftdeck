@@ -77,6 +77,7 @@ struct AnalyticsView: View {
             if let error { Text(error).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
             if let report {
                 comparison(report.rows)
+                if let git = report.gitClaudeCommits, !git.isEmpty { gitCommits(git) }
                 trends(report)
                 if !report.outcomes.isEmpty { recordedOutcomes(report) }
                 coverage(report)
@@ -111,7 +112,7 @@ struct AnalyticsView: View {
                         Text("Outcomes")
                         Text("Checks")
                         Text("Turns")
-                        Text("Commits")
+                        Text("Session commits").help("Commits confirmed by this account’s session records.")
                         Text("Edits")
                         Text("Per $100")
                     }.font(.caption.weight(.semibold)).foregroundStyle(muted)
@@ -137,6 +138,30 @@ struct AnalyticsView: View {
             }
             Text("Based on the current monthly price prorated across this period. A dash means there was no recorded value for that measure.")
                 .font(.caption).foregroundStyle(muted)
+        }.padding(16).background(panel, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func gitCommits(_ repositories: [GitClaudeRepository]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Claude co-authored commits in Git").font(.headline)
+            Text("Git trailers identify Claude. The subscription account is unknown, so these counts are shown separately.")
+                .font(.caption).foregroundStyle(muted)
+            Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 8) {
+                GridRow {
+                    Text("Repository").frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Selected period")
+                    Text("Last hour")
+                }.font(.caption.weight(.semibold)).foregroundStyle(muted)
+                Divider()
+                ForEach(repositories) { repo in
+                    GridRow {
+                        Text(URL(fileURLWithPath: repo.path).lastPathComponent)
+                            .frame(maxWidth: .infinity, alignment: .leading).help(repo.path)
+                        Text(repo.commits.formatted() + (repo.truncated == true ? "+" : ""))
+                        Text(repo.lastHour.formatted() + (repo.truncated == true ? "+" : ""))
+                    }.font(.caption).monospacedDigit()
+                }
+            }
         }.padding(16).background(panel, in: RoundedRectangle(cornerRadius: 12))
     }
 

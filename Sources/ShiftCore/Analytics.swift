@@ -109,6 +109,7 @@ public struct AnalyticsReport: Codable, Sendable {
     public let timeZone: String
     public let rows: [Row]
     public let outcomes: [MeasuredOutcome]
+    public let gitClaudeCommits: [GitClaudeRepository]?
 }
 
 extension Deck {
@@ -163,7 +164,8 @@ public enum Analytics {
                 filesMeasured: source.filesMeasured, filesTruncated: source.filesTruncated, filesPending: source.filesPending,
                 filesDeferred: source.filesDeferred)
         }
+        let gitCommits = GitAnalytics.claudeCommits(projects: deck.projects, start: start, now: now)
         return AnalyticsReport(generated: now, rangeDays: days, start: start, timeZone: calendar.timeZone.identifier,
-                               rows: rows, outcomes: outcomes)
+                               rows: rows, outcomes: outcomes, gitClaudeCommits: gitCommits)
     }
 }

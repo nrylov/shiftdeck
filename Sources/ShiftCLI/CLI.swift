@@ -67,10 +67,14 @@ struct CLI {
                 for row in report.rows {
                     let tokens = row.work.tokens.map { String($0.total) } ?? "unknown"
                     let lines = row.work.lines.map { "+\($0.added)/−\($0.removed)" } ?? "unknown"
-                    print("\(clean(row.account.name)) · \(row.work.completedOutcomes) outcomes · \(row.work.checksPassed) passed checks · \(tokens) tokens · \(lines) lines")
+                    print("\(clean(row.account.name)) · \(row.work.completedOutcomes) outcomes · \(row.work.checksPassed) passed checks · \(row.work.commits) session commits · \(tokens) tokens · \(lines) lines")
                     if row.filesPending + row.filesDeferred + row.filesTruncated > 0 {
                         print("  Partial file coverage · \(row.filesDeferred) pending · \(row.filesPending) unavailable · \(row.filesTruncated) tails")
                     }
+                }
+                for repo in report.gitClaudeCommits ?? [] {
+                    let suffix = repo.truncated == true ? "+" : ""
+                    print("\(clean(repo.path)) · \(repo.commits)\(suffix) Claude co-authored commits in Git · \(repo.lastHour)\(suffix) in the last hour")
                 }
             }
         case "refresh":
