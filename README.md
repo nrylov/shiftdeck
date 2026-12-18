@@ -91,12 +91,12 @@ Imported session metadata stays in the same local store as your bookmarks. Disco
 
 ## Work in the session view
 
-Choose **Workspace → Open in Turnspan** to open a conversation in the main window. **Back** returns to your previous view with the same search and filters. The expandable **Plan** panel follows the agent’s checklist and active work above the message composer. The **Activity** button shows additional tool and subagent records. Codex, Muse, and Antigravity CLI can stream live updates when connected. Local Claude, Grok, and desktop session views refresh from available provider records. Active in-app connections and drafts survive navigation while Turnspan is running.
+Choose **Workspace → Open in Turnspan** to open a conversation in the main window. **Back** returns to your previous view with the same search and filters. The expandable **Plan** panel follows the agent’s checklist and active work above the message composer. The **Activity** button shows additional tool and subagent records. Codex, Muse, Antigravity CLI, and Grok stream live updates when connected. Local Claude and desktop session views refresh from available provider records. Use the search menu in the conversation to find messages and tool activity in the loaded history or copy the loaded conversation. Active in-app connections and drafts survive navigation while Turnspan is running.
 
 - **Codex.** Choose **Turnspan** under **Open in** for a new session, or **Control here** on an existing thread. Send, steer, interrupt, and decide supported command and file approvals from the conversation. Turnspan connects to the local Codex daemon when available. A thread owned by a separate app-server process may require releasing it in that client first. **Queue follow-up** remains available where Codex accepts it.
 - **Antigravity CLI.** Choose **Turnspan** to start an ACP session, or **Control here** to resume a saved CLI conversation after exiting it in the original terminal. Stream replies, stop the turn, and decide tool permissions. Desktop conversations link back to Antigravity.
 - **Claude.** Send follow-ups to a Cloud or Remote Control session when Turnspan can identify its provider session ID. The CLI profile must match the account. Local desktop sessions and approvals use the native app.
-- **Grok.** Open the provider terminal for interaction.
+- **Grok.** Open or resume a CLI conversation using **Turnspan** or **Control here**. Use the in-app composer, tool approvals and stop control. Image attachments are available when the server advertises them.
 
 Use `turnspan inspect ID` in an SSH shell to see activity, or add `--messages` for recent transcript text.
 
@@ -105,7 +105,7 @@ Use `turnspan inspect ID` in an SSH shell to see activity, or add `--messages` f
 
 ## Work with Muse inside Turnspan
 
-Choose Muse under **New session** and leave **Open in** on **Preferred**, or choose **Turnspan**. Review the draft and send it from the in-app chat. It streams replies, formats Markdown, displays tool activity and subagents, and offers one-time approval, input, queue, steer, and stop controls. Replies can include headings, lists, tables, links, and code blocks with a copy button. The original Muse sandbox and approval policy still apply.
+Choose Muse under **New session** and leave **Open in** on **Preferred**, or choose **Turnspan**. Review the draft and send it from the in-app chat. It streams replies, formats Markdown, displays tool activity and subagents, and offers one-time approval, input, image attachments, queue, steer, and stop controls. Open the session menu to rename the session, configure a goal, or compact context. Expand the queue to reclaim a pending message or remove it. The Activity sidebar shows context usage, subagents, and background task controls. Replies can include headings, lists, tables, links, and code blocks with a copy button. The original Muse sandbox and approval policy still apply.
 
 For a previous Muse session, choose **Workspace → Open in Turnspan**. You can read the transcript immediately and use **Resume here** to connect to the same session. If Muse was started in a terminal-only mode, exit that terminal session first so the saved session becomes available to resume. An attachable native session can remain open in another client. Going back to the session list keeps its connection open while Turnspan is running.
 

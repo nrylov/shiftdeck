@@ -184,21 +184,12 @@ struct SessionInspector: View {
                         }
                     }.frame(maxHeight: 175)
                 }
-                HStack(alignment: .bottom, spacing: 10) {
-                    draftEditor()
-                    if controls.working {
-                        Button("Stop") { Task { await controls.stop() } }
-                            .disabled(session.account.provider == .codex && controls.turnID == nil)
-                        if controls.turnID != nil {
-                            Button("Steer") { Task { await controls.send(steer: true) } }
-                                .disabled(draftEmpty)
-                        }
-                    } else {
-                        Button("Send") { Task { await controls.send() } }
-                            .buttonStyle(DeckPrimaryButton()).keyboardShortcut(.return, modifiers: .command)
-                            .disabled(draftEmpty)
-                    }
-                }
+                SessionComposer(provider: session.account.provider.name, draft: $controls.draft, images: $controls.images,
+                    canAttachImages: controls.supportsImages, running: controls.working, submitting: false,
+                    stop: controls.working && (session.account.provider != .codex || controls.turnID != nil)
+                        ? { Task { await controls.stop() } } : nil,
+                    steer: controls.turnID != nil ? { Task { await controls.send(steer: true) } } : nil,
+                    send: { Task { await controls.send() } })
             } else if !connecting || controls.available {
                 if (reader?.reply != nil || remoteCanReply) {
                     HStack(alignment: .bottom, spacing: 10) {
@@ -211,7 +202,7 @@ struct SessionInspector: View {
                     HStack {
                         Text(session.account.provider == .codex
                              ? "Connect to send, steer, stop, and review approvals. If another app owns the thread, release it there first."
-                             : "Exit any running copy in Antigravity CLI before resuming it here.")
+                             : "Exit any running copy in \(session.account.provider.name) before resuming it here.")
                             .font(.caption).foregroundStyle(muted)
                         Spacer()
                         Button(controls.connecting ? "Connecting…" : "Control here") {

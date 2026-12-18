@@ -330,10 +330,31 @@ struct HostProviderStartup: Codable {
                 && UUID(uuidString: arguments[2]) != nil
         case .codex: allowed = arguments == ["app-server", "--stdio"] || arguments == ["app-server", "proxy"]
         case .antigravity: allowed = arguments == ["acp"]
+        case .grok:
+            allowed = Self.validGrokArguments(arguments)
         default: allowed = false
         }
         guard allowed else { throw DeckError("The host does not support this session transport.") }
     }
+
+    private static func validGrokArguments(_ arguments: [String]) -> Bool {
+        guard arguments.count >= 3, arguments.prefix(2) == ["--no-auto-update", "agent"],
+              arguments.last == "stdio" else { return false }
+        let flags = Array(arguments.dropFirst(2).dropLast())
+        var options = SessionOptions()
+        for index in stride(from: 0, to: flags.count, by: 2) {
+            guard flags.indices.contains(index + 1) else { return false }
+            switch flags[index] {
+            case "--model": options.model = flags[index + 1]
+            case "--reasoning-effort":
+                guard let effort = Effort(rawValue: flags[index + 1]) else { return false }
+                options.effort = effort
+            default: return false
+            }
+        }
+        return (try? options.grokACPArguments()) == arguments
+    }
+
 }
 
 extension HostAccess {

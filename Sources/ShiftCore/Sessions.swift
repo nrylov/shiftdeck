@@ -98,6 +98,7 @@ public enum Sessions {
     }
 
     static func museTitle(_ row: Usage.Object, folder: String?) -> String {
+        if row["nameOrigin"] as? String == "custom", let name = row["name"] as? String, !name.isEmpty { return name }
         for field in ["title", "name", "generatedName"] {
             let value = title(row[field], nil, fallback: "")
             if !value.isEmpty, UUID(uuidString: value) == nil,

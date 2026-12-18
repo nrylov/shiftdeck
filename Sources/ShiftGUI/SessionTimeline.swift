@@ -1,3 +1,4 @@
+import AppKit
 import ShiftCore
 import SwiftUI
 
@@ -53,11 +54,28 @@ struct SessionTimeline: View {
     var outputLoader: ((String) async throws -> String)?
     var hasOutput: (String) -> Bool = { _ in false }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var searching = false
+    @State private var query = ""
+    @FocusState private var searchFocused: Bool
+
+    private var matchingEvents: [TimelineEvent] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard searching, !term.isEmpty else { return events }
+        return events.filter { event in
+            switch event.content {
+            case .message(let message):
+                return message.text.localizedCaseInsensitiveContains(term)
+            case .activity(let work):
+                return work.title.localizedCaseInsensitiveContains(term)
+                    || work.detail?.localizedCaseInsensitiveContains(term) == true
+            }
+        }
+    }
 
     private var rows: [Row] {
         var rows: [Row] = []
         var author: String?
-        for event in events {
+        for event in matchingEvents {
             switch event.content {
             case .message(let message):
                 guard !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
@@ -83,6 +101,14 @@ struct SessionTimeline: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            if searching { searchBar }
+            transcript
+        }
+        .background(ink)
+    }
+
+    private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
@@ -92,6 +118,9 @@ struct SessionTimeline: View {
                         } else {
                             Text(emptyLabel).foregroundStyle(muted)
                         }
+                    }
+                    if searching && !query.isEmpty && matchingEvents.isEmpty {
+                        Text("No matches in the loaded history.").foregroundStyle(muted)
                     }
                     ForEach(rows) { row in
                         if let message = row.message {
@@ -108,21 +137,56 @@ struct SessionTimeline: View {
                 .frame(maxWidth: .infinity, alignment: .center)
             }
             .defaultScrollAnchor(.bottom)
-            .onChange(of: tail) { _, _ in if follow { proxy.scrollTo("timeline-bottom", anchor: .bottom) } }
+            .onChange(of: tail) { _, _ in if follow && !searching { proxy.scrollTo("timeline-bottom", anchor: .bottom) } }
             .onChange(of: follow) { _, enabled in
-                if enabled {
+                if enabled && !searching {
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
                         proxy.scrollTo("timeline-bottom", anchor: .bottom)
                     }
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                if !follow && !events.isEmpty {
+                if !searching && !follow && !events.isEmpty {
                     Button { follow = true } label: { Label("Jump to latest", systemImage: "arrow.down") }
                         .padding(12)
                 }
             }
+            .overlay(alignment: .topTrailing) {
+                if !searching && !events.isEmpty {
+                    Menu {
+                        Button("Find in session…") { searching = true }
+                            .keyboardShortcut("f", modifiers: .command)
+                        Button("Copy loaded conversation") { copyConversation() }
+                    } label: { Image(systemName: "magnifyingglass").padding(5) }
+                        .menuStyle(.borderlessButton).fixedSize()
+                        .background(rail, in: RoundedRectangle(cornerRadius: 6))
+                        .padding(.trailing, 14).padding(.top, 7)
+                        .accessibilityLabel("Find or copy the conversation")
+                }
+            }
         }.background(ink)
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(muted)
+            TextField("Find in loaded history", text: $query)
+                .textFieldStyle(.plain).focused($searchFocused)
+            if !query.isEmpty { Text("\(matchingEvents.count) matches").font(.caption).foregroundStyle(muted) }
+            Button("Done") { query = ""; searching = false }.keyboardShortcut(.escape, modifiers: [])
+        }
+        .padding(10)
+        .background(rail)
+        .onAppear { searchFocused = true }
+    }
+
+    private func copyConversation() {
+        let text = events.compactMap { event -> String? in
+            if case .message(let message) = event.content { return "\(message.author)\n\(message.text)" }
+            return nil
+        }.joined(separator: "\n\n")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     private func messageLine(_ message: SessionMessage, heading: Bool) -> some View {

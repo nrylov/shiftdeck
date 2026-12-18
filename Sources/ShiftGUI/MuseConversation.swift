@@ -120,9 +120,40 @@ struct MuseQuestionRequest: Identifiable {
     }
 }
 
+struct MuseQueuedTurn: Identifiable {
+    let id: String
+    let preview: String
+    var draft: String?
+    var images: [SessionImage] = []
+}
+
+struct MuseGoal {
+    let objective: String
+    let status: String
+    let percent: Int
+    let currentWork: String?
+
+    init?(_ value: MuseClient.Object?) {
+        guard let value, let objective = value["objective"] as? String else { return nil }
+        self.objective = objective
+        status = value["status"] as? String ?? ""
+        percent = min(100, max(0, value["percentComplete"] as? Int ?? 0))
+        currentWork = value["currentWork"] as? String
+    }
+}
+
+struct MuseWorker: Identifiable {
+    let id: String
+    let name: String
+    let status: String
+    let objective: String?
+
+    var active: Bool { ["accepted", "starting", "running"].contains(status.lowercased()) }
+}
+
 @MainActor
 final class MuseConversation: ObservableObject, Identifiable {
-    let session: Handoff
+    @Published private(set) var session: Handoff
     nonisolated let id: UUID
     @Published private(set) var client: MuseClient?
     @Published private(set) var connected = false
@@ -135,7 +166,12 @@ final class MuseConversation: ObservableObject, Identifiable {
     @Published private(set) var history: [SessionMessage] = []
     @Published private(set) var historyWork: [SessionWork] = []
     @Published private(set) var checklist: [SessionChecklistItem] = []
-    @Published private(set) var workers: [String] = []
+    @Published private(set) var workers: [MuseWorker] = []
+    @Published private(set) var queued: [MuseQueuedTurn] = []
+    @Published private(set) var goal: MuseGoal?
+    @Published private(set) var context: String?
+    @Published private(set) var updatingSession = false
+    @Published var images: [SessionImage] = []
     @Published private(set) var liveTasks: [SessionWork] = []
     var progressWork: [SessionWork] {
         guard connected else { return historyWork }
@@ -155,7 +191,7 @@ final class MuseConversation: ObservableObject, Identifiable {
     let host: HostAccess
     private var historySource: ActivityReader?
     private var sidebarTask: Task<Void, Never>?
-    private let commandsWithOutput = Set(["toolCall", "userShell", "backgroundTerminalCompletion"])
+    private var settledQueuedTurns: Set<String> = []
 
     init(session: Handoff, draft: String = "", host: HostAccess = HostAccess()) {
         self.host = host
@@ -246,6 +282,17 @@ final class MuseConversation: ObservableObject, Identifiable {
             let savedItems = (initial?["items"] ?? snapshot?["items"]) as? [MuseClient.Object] ?? []
             items = Array(savedItems.compactMap(MuseItem.init).filter(\.isVisible).suffix(120))
             if let list = snapshot?["todoList"] as? MuseClient.Object { replaceChecklist(list) }
+            if let snapshot {
+                goal = MuseGoal(snapshot["goal"] as? MuseClient.Object)
+                readContext(snapshot["contextUsage"] as? MuseClient.Object)
+                let previous = Dictionary(queued.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                queued = (snapshot["queuedTurns"] as? [MuseClient.Object] ?? []).compactMap { row in
+                    guard let id = row["turnId"] as? String else { return nil }
+                    return previous[id] ?? MuseQueuedTurn(id: id, preview: row["displayText"] as? String ?? "Queued message")
+                }
+            }
+            settledQueuedTurns.removeAll()
+            if row["nameOrigin"] as? String == "custom", let name = row["name"] as? String { session.title = name }
             currentModel = row["modelId"] as? String
             turnID = row["activeTurnId"] as? String
             status = (row["status"] as? String)?.capitalized ?? "Connected"
@@ -262,17 +309,24 @@ final class MuseConversation: ObservableObject, Identifiable {
 
     func send(steer: Bool = false) async {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let client, connected, !working, !text.isEmpty else { return }
+        guard let client, connected, !working, !text.isEmpty || !images.isEmpty, !steer || turnID != nil else { return }
         guard text.utf8.count <= 95_000, !text.contains("\u{0}") else {
             error = "Keep Muse messages under 95 KB."
             return
         }
         let original = draft
+        let attached = images
         working = true
         error = nil
         defer { working = false }
         var params = command()
-        params["input"] = [["type": "text", "text": text]]
+        var input: [MuseClient.Object] = text.isEmpty ? [] : [["type": "text", "text": text]]
+        input += attached.map { ["type": "image", "mediaType": "image/jpeg", "base64Data": $0.base64] }
+        params["input"] = input
+        if !steer && !attached.isEmpty {
+            let note = attached.count == 1 ? "1 attached image" : "\(attached.count) attached images"
+            params["displayText"] = text.isEmpty ? note : text + "\n" + note
+        }
         if let effort { params["reasoningEffort"] = effort.rawValue }
         let method: String
         if steer, let turnID {
@@ -285,8 +339,77 @@ final class MuseConversation: ObservableObject, Identifiable {
         do {
             let result = try await client.request(method, params)
             if draft == original { draft = "" }
-            if result["disposition"] as? String == "queued" { status = "Follow-up queued" }
+            images.removeAll { image in attached.contains { $0.id == image.id } }
+            if result["disposition"] as? String == "queued", let id = result["turnId"] as? String,
+               !settledQueuedTurns.contains(id) {
+                let preview = text.isEmpty ? "Image attachment" : String(text.prefix(200))
+                queued.append(MuseQueuedTurn(id: id, preview: preview, draft: original, images: attached))
+            }
         } catch { self.error = error.localizedDescription }
+    }
+
+    func reclaim(_ item: MuseQueuedTurn, restoreDraft: Bool) async {
+        guard !restoreDraft || (draft.isEmpty && images.isEmpty) else { return }
+        if let answer = await runAction("turn/unqueue", data: ["turnId": item.id]),
+           answer["status"] as? String == "accepted" {
+            queued.removeAll { $0.id == item.id }
+            if restoreDraft, draft.isEmpty, images.isEmpty {
+                draft = item.draft ?? ""
+                images = item.images
+            }
+        }
+    }
+
+    func changeGoal(_ action: String, objective: String? = nil) async {
+        var data: MuseClient.Object = [:]
+        if let objective {
+            let text = objective.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return }
+            data["objective"] = text
+        }
+        _ = await runAction("goal/" + action, data: data)
+    }
+
+    func rename(_ value: String) async -> String? {
+        let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let result = await runAction("session/rename", data: ["name": name]) else { return nil }
+        if let saved = result["name"] as? String { session.title = saved }
+        return result["name"] as? String
+    }
+
+    func compact() async {
+        guard turnID == nil, queued.isEmpty else { return }
+        _ = await runAction("session/compact")
+    }
+
+    func stopTask(_ id: String) async {
+        _ = await runAction("task/stop", data: ["taskId": id])
+    }
+
+    func interruptWorker(_ id: String) async {
+        _ = await runAction("subagent/interrupt", data: ["subagentId": id])
+    }
+
+    private func runAction(_ method: String, data: MuseClient.Object = [:]) async -> MuseClient.Object? {
+        guard connected, let client, !updatingSession else { return nil }
+        updatingSession = true
+        error = nil
+        defer { updatingSession = false }
+        do {
+            return try await client.request(method, command().merging(data) { _, new in new })
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
+    }
+
+    private func readContext(_ value: MuseClient.Object?) {
+        guard let used = value?["usedTokens"] as? Int else { context = nil; return }
+        if let limit = value?["windowTokens"] as? Int, limit > 0 {
+            context = "\(used.formatted()) / \(limit.formatted()) tokens"
+        } else {
+            context = "\(used.formatted()) tokens"
+        }
     }
 
     func interrupt() async {
@@ -360,9 +483,23 @@ final class MuseConversation: ObservableObject, Identifiable {
             items[index].text.append(delta)
         case "session/todoListChanged":
             replaceChecklist(params)
+        case "session/goalChanged":
+            goal = MuseGoal(params["goal"] as? MuseClient.Object)
+        case "session/modelChanged":
+            currentModel = params["modelId"] as? String ?? currentModel
+        case "session/contextUsage":
+            readContext(params)
+        case "session/nameChanged":
+            if params["nameOrigin"] as? String == "custom", let name = params["name"] as? String { session.title = name }
         case "session/statusChanged":
             if let state = params["status"] as? String { status = state.capitalized }
-        case "turn/started":
+        case "turn/started", "turn/unqueued":
+            if let id = params["turnId"] as? String {
+                if settledQueuedTurns.count > 256 { settledQueuedTurns.removeAll(keepingCapacity: true) }
+                settledQueuedTurns.insert(id)
+                queued.removeAll { $0.id == id }
+            }
+            guard method == "turn/started" else { return }
             turnID = params["turnId"] as? String
             status = "Working"
         case "turn/completed":
@@ -413,9 +550,11 @@ final class MuseConversation: ObservableObject, Identifiable {
                 guard let self, let client = self.client, self.connected else { return }
                 let id = self.sessionID
                 if let state = try? await client.request("subagent/list", ["sessionId": id], timeout: 6) {
-                    self.workers = (state["subagents"] as? [MuseClient.Object] ?? []).map { row in
+                    self.workers = (state["subagents"] as? [MuseClient.Object] ?? []).compactMap { row in
+                        guard let id = row["subagentId"] as? String else { return nil }
                         let name = row["name"] as? String ?? row["definitionName"] as? String ?? "Subagent"
-                        return name + " · " + (row["controlStatus"] as? String ?? "Unknown").capitalized
+                        return MuseWorker(id: id, name: name, status: row["controlStatus"] as? String ?? "Unknown",
+                                          objective: row["objective"] as? String)
                     }
                 }
                 if let state = try? await client.request("task/list", ["sessionId": id], timeout: 6) {

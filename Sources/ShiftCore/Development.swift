@@ -25,6 +25,10 @@ public struct SessionOptions: Codable, Equatable, Sendable {
         self.effort = effort
     }
 
+    public func grokACPArguments() throws -> [String] {
+        ["--no-auto-update", "agent"] + (try arguments(for: .grok, prompt: "").dropLast(2)) + ["stdio"]
+    }
+
     public func arguments(for provider: Provider, prompt: String) throws -> [String] {
         let id = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !id.hasPrefix("-"), !id.contains("\u{0}"), !id.contains(where: \.isWhitespace), id.utf8.count <= 200 else {

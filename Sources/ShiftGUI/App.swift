@@ -412,7 +412,15 @@ struct DashboardView: View {
                         Group {
                             switch session {
                             case .muse(let conversation):
-                                MuseSessionView(conversation: conversation, demo: model.demo, back: closeSession) {
+                                MuseSessionView(conversation: conversation, demo: model.demo, back: closeSession, renamed: { title in
+                                    model.save { deck in
+                                        for index in deck.handoffs.indices where deck.handoffs[index].account.id == conversation.session.account.id
+                                            && deck.handoffs[index].sessionID.lowercased() == conversation.session.sessionID.lowercased() {
+                                            deck.handoffs[index].title = title
+                                        }
+                                    }
+                                    Task { await model.scan() }
+                                }) {
                                     beginCompose(from: conversation.session)
                                 }
                             case .provider(let controls):

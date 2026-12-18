@@ -5,10 +5,17 @@ struct MuseSessionView: View {
     @ObservedObject var conversation: MuseConversation
     let demo: Bool
     let back: () -> Void
+    let renamed: (String) -> Void
     let handoff: () -> Void
     @State private var showActivity = false
     @State private var follow = true
     @State private var providerModels: [AgentModel] = []
+    @State private var editingName = false
+    @State private var editingGoal = false
+    @State private var clearingGoal = false
+    @State private var showQueue = false
+    @State private var name = ""
+    @State private var objective = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -22,11 +29,35 @@ struct MuseSessionView: View {
                 }
             }
             Divider()
+            if conversation.connected, let goal = conversation.goal { goalBar(goal) }
+            if conversation.connected && !conversation.queued.isEmpty { queue }
             SessionProgressView(items: conversation.checklist, work: conversation.progressWork)
             composer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(rail)
+        .alert("Rename session", isPresented: $editingName) {
+            TextField("Name", text: $name)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") { Task { if let saved = await conversation.rename(name) { renamed(saved) } } }
+        }
+        .confirmationDialog("Clear the current goal?", isPresented: $clearingGoal, titleVisibility: .visible) {
+            Button("Clear goal", role: .destructive) { Task { await conversation.changeGoal("clear") } }
+        }
+        .sheet(isPresented: $editingGoal) {
+            SheetFrame(title: "Muse goal", subtitle: "Muse will work toward this objective in the current project.") {
+                TextEditor(text: $objective).frame(height: 120).accessibilityLabel("Goal objective")
+                HStack {
+                    Button("Cancel", role: .cancel) { editingGoal = false }
+                    Spacer()
+                    Button(conversation.goal == nil ? "Start goal" : "Update goal") {
+                        editingGoal = false
+                        Task { await conversation.changeGoal(conversation.goal == nil ? "set" : "edit", objective: objective) }
+                    }.buttonStyle(DeckPrimaryButton())
+                        .disabled(objective.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
         .task {
             guard !demo else { return }
             while !Task.isCancelled {
@@ -36,13 +67,19 @@ struct MuseSessionView: View {
         }
     }
 
+    private var subtitle: String {
+        let metadata = [conversation.currentModel, conversation.session.directory]
+            .compactMap { $0 }.filter { !$0.isEmpty }
+        return metadata.isEmpty ? "Muse Code" : metadata.joined(separator: " · ")
+    }
+
     private var header: some View {
         HStack(spacing: 10) {
             SessionBackButton(action: back)
             ProviderGlyph(provider: .muse, size: 39)
             VStack(alignment: .leading, spacing: 3) {
                 Text(conversation.session.title).font(.title3.weight(.semibold)).lineLimit(1)
-                Text(conversation.session.directory.isEmpty ? "Muse Code" : conversation.session.directory)
+                Text(subtitle)
                     .font(.caption).foregroundStyle(muted).lineLimit(1).truncationMode(.middle)
             }
             Spacer()
@@ -59,11 +96,26 @@ struct MuseSessionView: View {
             }
             Button("Handoff…", action: handoff)
             Button { showActivity.toggle() } label: { Label("Activity", systemImage: "sidebar.right") }
+            if conversation.connected {
+                Menu {
+                    Button("Rename…") { name = conversation.session.title; editingName = true }
+                    Button(conversation.goal == nil ? "Set goal…" : "Edit goal…") {
+                        objective = conversation.goal?.objective ?? ""
+                        editingGoal = true
+                    }
+                    if conversation.goal != nil { Button("Clear goal…") { clearingGoal = true } }
+                    Button("Compact context") { Task { await conversation.compact() } }
+                        .disabled(conversation.turnID != nil || !conversation.queued.isEmpty)
+                } label: { Image(systemName: "ellipsis.circle") }
+                    .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Muse session actions")
+                    .disabled(conversation.updatingSession)
+            }
         }.padding(16)
     }
 
     private var transcript: some View {
-        let events = conversation.items.isEmpty
+        let useSavedHistory = conversation.items.isEmpty || (!conversation.connected && !conversation.history.isEmpty)
+        let events = useSavedHistory
             ? TimelineEvent.history(conversation.history, conversation.historyWork)
             : conversation.items.compactMap { item -> TimelineEvent? in
                 if let activity = item.activity { return TimelineEvent(activity) }
@@ -106,22 +158,86 @@ struct MuseSessionView: View {
                     }
                 }
                 Toggle("Follow replies", isOn: $follow).toggleStyle(.switch).controlSize(.small)
-                statusList("Subagents", conversation.workers)
-                statusList("Tasks", conversation.liveTasks.map { $0.title + " · " + $0.state })
+                if let context = conversation.context {
+                    Label(context, systemImage: "gauge.with.dots.needle.50percent").font(.caption).foregroundStyle(muted)
+                }
+                if !conversation.workers.isEmpty {
+                    Text("Subagents").font(.subheadline.weight(.semibold))
+                    ForEach(conversation.workers.prefix(24)) { worker in
+                        DisclosureGroup {
+                            if let objective = worker.objective {
+                                Text(objective).font(.caption).textSelection(.enabled)
+                            }
+                            if worker.active {
+                                Button("Interrupt subagent") { Task { await conversation.interruptWorker(worker.id) } }
+                                    .disabled(conversation.updatingSession)
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(worker.name).font(.caption.weight(.semibold)).lineLimit(2)
+                                Text(worker.status == "resultReady" ? "Result ready" : worker.status.capitalized)
+                                    .font(.caption2).foregroundStyle(worker.active ? mint : muted)
+                            }
+                        }
+                    }
+                }
+                if !conversation.liveTasks.isEmpty {
+                    Text("Tasks").font(.subheadline.weight(.semibold))
+                    ForEach(conversation.liveTasks.prefix(24)) { task in
+                        HStack {
+                            Text(task.title).font(.caption).lineLimit(2).help(task.title)
+                            Spacer()
+                            if task.kind == "Task" {
+                                Button { Task { await conversation.stopTask(task.id) } } label: { Image(systemName: "stop.circle") }
+                                    .buttonStyle(.borderless).help("Stop background task")
+                                    .accessibilityLabel("Stop \(task.title)").disabled(conversation.updatingSession)
+                            }
+                        }
+                    }
+                }
             }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
         }.frame(width: 218)
     }
 
-    @ViewBuilder
-    private func statusList(_ title: String, _ rows: [String]) -> some View {
-        if !rows.isEmpty {
-            Text(title).font(.subheadline.weight(.semibold))
-            ForEach(Array(rows.prefix(24).enumerated()), id: \.offset) { _, value in
-                Text(value).font(.caption).lineLimit(3).help(value)
-                    .padding(7).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(panel, in: RoundedRectangle(cornerRadius: 6))
+    private func goalBar(_ goal: MuseGoal) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "target").foregroundStyle(mint)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(goal.objective).font(.caption.weight(.semibold)).lineLimit(1).help(goal.objective)
+                Text([goal.status.capitalized, goal.currentWork].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.caption2).foregroundStyle(muted).lineLimit(1)
             }
-        }
+            Spacer()
+            ProgressView(value: Double(goal.percent), total: 100).frame(width: 62)
+                .accessibilityLabel("Goal progress").accessibilityValue("\(goal.percent)%")
+            if goal.status.lowercased() == "paused" {
+                Button("Resume") { Task { await conversation.changeGoal("resume") } }
+                    .disabled(conversation.updatingSession)
+            } else if ["active", "running", "in_progress", "inprogress"].contains(goal.status.lowercased()) {
+                Button("Pause") { Task { await conversation.changeGoal("pause") } }
+                    .disabled(conversation.updatingSession)
+            }
+        }.padding(.horizontal, 15).padding(.top, 10)
+    }
+
+    private var queue: some View {
+        DisclosureGroup("\(conversation.queued.count) queued", isExpanded: $showQueue) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(conversation.queued) { item in
+                        HStack {
+                            Text(item.preview).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                            if item.draft != nil {
+                                Button("Edit") { Task { await conversation.reclaim(item, restoreDraft: true) } }
+                                    .disabled(conversation.updatingSession || !conversation.draft.isEmpty || !conversation.images.isEmpty)
+                            }
+                            Button("Remove") { Task { await conversation.reclaim(item, restoreDraft: false) } }
+                                .disabled(conversation.updatingSession)
+                        }
+                    }
+                }
+            }.frame(maxHeight: 125).padding(.top, 6)
+        }.font(.caption).padding(.horizontal, 15).padding(.top, 8)
     }
 
     private var composer: some View {
@@ -144,19 +260,11 @@ struct MuseSessionView: View {
                         }
                     }.frame(maxHeight: 240)
                 }
-                HStack(alignment: .bottom, spacing: 9) {
-                    TextEditor(text: $conversation.draft).font(.body).frame(height: 60)
-                        .padding(4).background(ink, in: RoundedRectangle(cornerRadius: 8))
-                        .accessibilityLabel("Message Muse")
-                    if conversation.turnID != nil {
-                        Button("Stop") { Task { await conversation.interrupt() } }
-                        Button("Steer") { Task { await conversation.send(steer: true) } }
-                            .disabled(!canSend)
-                    }
-                    Button(conversation.turnID == nil ? "Send" : "Queue") { Task { await conversation.send() } }
-                        .buttonStyle(DeckPrimaryButton()).keyboardShortcut(.return, modifiers: .command)
-                        .disabled(!canSend)
-                }
+                SessionComposer(provider: "Muse", draft: $conversation.draft, images: $conversation.images,
+                    canAttachImages: true, running: conversation.turnID != nil, submitting: conversation.working,
+                    queueLabel: "Queue", stop: { Task { await conversation.interrupt() } },
+                    steer: { Task { await conversation.send(steer: true) } },
+                    send: { Task { await conversation.send() } }).disabled(conversation.updatingSession)
             } else {
                 HStack {
                     Text(conversation.terminalOnly
@@ -175,9 +283,6 @@ struct MuseSessionView: View {
         }.padding(14)
     }
 
-    private var canSend: Bool {
-        !conversation.working && !conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
 }
 
 private struct MuseApprovalCard: View {

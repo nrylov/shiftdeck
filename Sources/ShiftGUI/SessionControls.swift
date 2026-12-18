@@ -41,6 +41,8 @@ final class SessionControls: ObservableObject {
     @Published var history: [SessionMessage] = []
     @Published var historyWork: [SessionWork] = []
     @Published var draft = ""
+    @Published var images: [SessionImage] = []
+    @Published private(set) var supportsImages = false
     @Published var error: String?
 
     let host: HostAccess
@@ -52,7 +54,7 @@ final class SessionControls: ObservableObject {
     private var isCodex: Bool { session.account.provider == .codex }
 
     var available: Bool {
-        isCodex || session.account.provider == .antigravity && !session.desktop
+        isCodex || [.antigravity, .grok].contains(session.account.provider) && !session.desktop
     }
 
     init(session: Handoff, draft: String = "", host: HostAccess = HostAccess()) {
@@ -86,7 +88,13 @@ final class SessionControls: ObservableObject {
         }
         do {
             if client == nil {
-                try await initialize(account: account, arguments: isCodex ? ["app-server", "--stdio"] : ["acp"])
+                let arguments: [String]
+                switch account.provider {
+                case .codex: arguments = ["app-server", "--stdio"]
+                case .grok: arguments = try (new ? session.options ?? .init() : .init()).grokACPArguments()
+                default: arguments = ["acp"]
+                }
+                try await initialize(account: account, arguments: arguments)
             }
             guard let client else { throw DeckError("The connection closed.") }
             if isCodex {
@@ -114,10 +122,10 @@ final class SessionControls: ObservableObject {
                 let response = try await client.request(new ? "session/new" : "session/load", parameters, timeout: 45)
                 if new {
                     guard let id = response["sessionId"] as? String, UUID(uuidString: id) != nil else {
-                        throw DeckError("Antigravity did not return a session ID.")
+                        throw DeckError("\(account.provider.name) did not return a session ID.")
                     }
                     session.sessionID = id
-                    try await configureAntigravity(client, response: response)
+                    if account.provider == .antigravity { try await configureAntigravity(client, response: response) }
                 }
             }
             guard self.client === client else { throw DeckError("The connection closed.") }
@@ -144,18 +152,21 @@ final class SessionControls: ObservableObject {
         }
         bridge.onEvent = { [weak self] method, params in self?.receive(method, params) }
         bridge.onRequest = { [weak self] method, params, id in self?.receiveRequest(method, params, id) }
-        let info = ["name": "turnspan", "version": "0.12.1"]
+        let info = ["name": "turnspan", "version": "0.13.0"]
         if isCodex {
             _ = try await bridge.request("initialize", ["clientInfo": info], timeout: 8)
+            supportsImages = true
             try bridge.notify("initialized")
         } else {
             let result = try await bridge.request("initialize", [
                 "protocolVersion": 1, "clientCapabilities": Object(), "clientInfo": info
             ])
+            let capabilities = result["agentCapabilities"] as? Object
             guard result["protocolVersion"] as? Int == 1,
-                  (session.sessionID.isEmpty || (result["agentCapabilities"] as? Object)?["loadSession"] as? Bool == true) else {
-                throw DeckError("This Antigravity CLI doesn’t support the required session protocol.")
+                  session.sessionID.isEmpty || capabilities?["loadSession"] as? Bool == true else {
+                throw DeckError("This \(account.provider.name) CLI doesn’t support the required session protocol.")
             }
+            supportsImages = (capabilities?["promptCapabilities"] as? Object)?["image"] as? Bool == true
         }
     }
 
@@ -201,19 +212,23 @@ final class SessionControls: ObservableObject {
         guard let client, connected, !starting,
               !working || (isCodex && steer && turnID != nil) else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        let attached = images
+        guard (!text.isEmpty || !attached.isEmpty), attached.isEmpty || supportsImages else { return }
         starting = true
         working = true
         error = nil
         streamID = nil
         let outgoing = draft
         let entry = UUID().uuidString
-        messages.append(Entry(id: entry, author: "You", text: outgoing))
+        let display = attached.isEmpty ? outgoing : ([outgoing] + attached.map { "Attached image: \($0.name)" })
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+        messages.append(Entry(id: entry, author: "You", text: display))
         draft = ""
         do {
             if isCodex {
-                var parameters: Object = ["threadId": providerID,
-                    "input": [["type": "text", "text": outgoing, "text_elements": [Object]()]]]
+                var content: [Object] = text.isEmpty ? [] : [["type": "text", "text": outgoing, "text_elements": [Object]()]]
+                content += attached.map { ["type": "image", "url": "data:image/jpeg;base64," + $0.base64] }
+                var parameters: Object = ["threadId": providerID, "input": content]
                 if steer { parameters["expectedTurnId"] = turnID }
                 let result = try await client.request(steer ? "turn/steer" : "turn/start", parameters)
                 if !steer, let turn = result["turn"] as? Object, let id = turn["id"] as? String,
@@ -221,10 +236,11 @@ final class SessionControls: ObservableObject {
                     turnID = id
                 }
             } else {
-                _ = try await client.request("session/prompt", [
-                    "sessionId": providerID, "prompt": [["type": "text", "text": outgoing]]
-                ], timeout: 86_400)
+                var content: [Object] = text.isEmpty ? [] : [["type": "text", "text": outgoing]]
+                content += attached.map { ["type": "image", "mimeType": "image/jpeg", "data": $0.base64] }
+                _ = try await client.request("session/prompt", ["sessionId": providerID, "prompt": content], timeout: 86_400)
             }
+            images.removeAll { image in attached.contains { $0.id == image.id } }
         } catch {
             if draft.isEmpty { draft = outgoing }
             messages.removeAll { $0.id == entry }
@@ -318,7 +334,7 @@ final class SessionControls: ObservableObject {
             switch update["sessionUpdate"] as? String {
             case "user_message_chunk", "agent_message_chunk":
                 guard let content = update["content"] as? Object, let text = content["text"] as? String else { return }
-                let author = update["sessionUpdate"] as? String == "user_message_chunk" ? "You" : "Antigravity"
+                let author = update["sessionUpdate"] as? String == "user_message_chunk" ? "You" : session.account.provider.name
                 if author == "You" && working { return }
                 if streamID == nil || messages.last?.author != author { streamID = UUID().uuidString }
                 if let streamID { append(text, to: streamID, author: author) }

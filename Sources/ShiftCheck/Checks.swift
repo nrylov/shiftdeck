@@ -401,6 +401,11 @@ struct ShiftCoreTests {
             "--model", "gemini-4-neon", "--effort", "high", "--prompt-interactive=task"
         ])
         check((try? SessionOptions(model: "--unsafe").arguments(for: .grok, prompt: "task")) == nil)
+        let grok = Account.standard(.grok)
+        let transport = try options.grokACPArguments()
+        equal(transport, ["--no-auto-update", "agent", "--model", "model-name", "--reasoning-effort", "high", "stdio"])
+        try HostProviderStartup(account: grok, arguments: transport, directory: "/tmp").validate()
+        check((try? HostProviderStartup(account: grok, arguments: ["--no-auto-update", "agent", "--always-approve", "stdio"], directory: nil).validate()) == nil)
     }
 
     func testSubscriptionLabels() {
@@ -605,9 +610,18 @@ struct ShiftCoreTests {
                item["kind"] as? String == "agentMessage" { finalAnswer = item["text"] as? String }
         }
         _ = try await owner.request("view/subscribe", ["sessionId": id, "after": cursor])
+        let named = try await owner.request("session/rename", [
+            "sessionId": id, "commandId": MuseClient.newID(), "name": "Turnspan echo check"
+        ])
+        let canonicalName = try unwrap(named["name"] as? String)
+        equal(canonicalName.lowercased(), "turnspan echo check")
         let sent = try await owner.request("turn/start", [
             "sessionId": id, "commandId": MuseClient.newID(), "ifBusy": "queue",
-            "input": [["type": "text", "text": "Echo this **formatted** test message."]]
+            "input": [
+                ["type": "text", "text": "Echo this **formatted** test message."],
+                ["type": "image", "mediaType": "image/png", "base64Data":
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0ioAAAAASUVORK5CYII="]
+            ]
         ])
         equal(sent["status"] as? String, "accepted")
         let deadline = Date.now.addingTimeInterval(10)
@@ -622,6 +636,7 @@ struct ShiftCoreTests {
             "sessionId": id, "commandId": MuseClient.newID(), "history": "snapshot"
         ])
         equal((reopened["session"] as? MuseClient.Object)?["sessionId"] as? String, id)
+        equal((reopened["session"] as? MuseClient.Object)?["name"] as? String, canonicalName)
         let history = try unwrap(reopened["history"] as? MuseClient.Object)
         equal(history["mode"] as? String, "snapshot")
         let snapshot = try unwrap((history["snapshot"] as? MuseClient.Object)?["state"] as? MuseClient.Object)

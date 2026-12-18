@@ -76,7 +76,7 @@ struct Compose: View {
     private var options: SessionOptions { SessionOptions(model: modelID, effort: effort) }
 
     private var supportsTurnspan: Bool {
-        account.map { [.muse, .codex, .antigravity].contains($0.provider) } ?? false
+        account.map { [.muse, .codex, .antigravity, .grok].contains($0.provider) } ?? false
     }
 
     private var inTurnspan: Bool { supportsTurnspan && (surface == "in-app" || surface == "preferred") }
